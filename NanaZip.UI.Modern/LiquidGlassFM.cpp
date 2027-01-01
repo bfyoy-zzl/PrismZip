@@ -1152,7 +1152,14 @@ namespace
         lg::Drawer* ContextMenuDrawer = nullptr;
         lg::Drawer* VaultDrawer = nullptr;
         lg::Column* VaultListCol = nullptr;
+        lg::SettingsCard* SettingsUpdateCard = nullptr;
         lg::Button* SettingsCheckUpdateBtn = nullptr;
+
+        // About Dialog (with integrated Check for Updates / Update Now button)
+        lg::ContentDialog* AboutDialog = nullptr;
+        lg::Label* AboutUpdateStatusLabel = nullptr;
+        lg::Button* AboutCheckUpdateBtn = nullptr;
+        lg::Button* AboutOkBtn = nullptr;
 
         // Online Update Dialog & Worker
         lg::ContentDialog* UpdateDialog = nullptr;
@@ -1164,6 +1171,7 @@ namespace
         lg::Button* UpdateCancelBtn = nullptr;
         lg::Button* UpdateReleaseBtn = nullptr;
         PrismZip::Updater::UpdatePlan PendingUpdatePlan;
+        bool HasAvailableUpdate = false;
         std::atomic<bool> UpdateChecking{ false };
         std::atomic<bool> UpdateDownloading{ false };
         std::atomic<bool> UpdateCancelFlag{ false };
@@ -1238,7 +1246,10 @@ namespace
         void CmdOpenSettings();
         void CmdOpenContextMenuSettings();
         void CmdOpenVault();
-        void CmdCheckForUpdates(bool SilentAuto);
+        void CmdOpenAbout();
+        void BuildAboutDialog();
+        void SyncUpdateButtonsUI();
+        void CmdCheckForUpdates(bool SilentAuto, bool FromAbout = false);
         void BuildUpdateDialog();
         void ShowUpdateDialog(const PrismZip::Updater::UpdatePlan& Plan);
         void StartUpdateDownload();
@@ -2839,7 +2850,7 @@ namespace
         }, lgx::Loc(L"Toggle Dual-Pane Mode (F9)", L"切换双栏视图 (F9)"));
         ToolBar->Button(lg::Icon::LockPassword, Lbl(L"Vault", L"密码库"), [this]() { CmdOpenVault(); }, lgx::Loc(L"Password Vault", L"密码保险库"));
         ToolBar->Button(lg::Icon::Settings02, Lbl(L"Settings", L"设置"), [this]() { CmdOpenSettings(); }, lgx::Loc(L"Settings", L"设置"));
-        ToolBar->Button(lg::Icon::HelpCircle, Lbl(L"About", L"关于"), [this]() { ::K7ModernShowAboutDialog(g_HWND, nullptr); }, lgx::Loc(L"About", L"关于"));
+        ToolBar->Button(lg::Icon::HelpCircle, Lbl(L"About", L"关于"), [this]() { CmdOpenAbout(); }, lgx::Loc(L"About", L"关于"));
     }
 
     void LiquidGlassFileManager::UpdateChrome()
@@ -4394,6 +4405,7 @@ namespace
         auto& CheckUpdCard = Col.Add<lg::SettingsCard>(
             lgx::Loc(L"Online Update", L"在线更新"),
             lg::Icon::Download01);
+        SettingsUpdateCard = &CheckUpdCard;
         CheckUpdCard.Description(
             std::wstring(lgx::Loc(L"Current v", L"当前版本 v")) +
             PrismZip::Updater::kCurrentVersion +
@@ -4402,7 +4414,210 @@ namespace
             lgx::Loc(L"Check Now", L"立即检查更新"),
             lg::GlassSize::Small);
         SettingsCheckUpdateBtn->Icon(lg::Icon::ArrowReloadHorizontal, false)
-            .OnClick([this]() { CmdCheckForUpdates(false); });
+            .OnClick([this]()
+            {
+                if (HasAvailableUpdate)
+                {
+                    ShowUpdateDialog(PendingUpdatePlan);
+                    StartUpdateDownload();
+                }
+                else
+                {
+                    CmdCheckForUpdates(false, false);
+                }
+            });
+        SyncUpdateButtonsUI();
+    }
+
+    void LiquidGlassFileManager::BuildAboutDialog()
+    {
+        if (AboutDialog)
+        {
+            return;
+        }
+        AboutDialog = &Host->Add<lg::ContentDialog>();
+        AboutDialog->Title(lgx::Loc(L"About PrismZip", L"关于 PrismZip"))
+            .Width(480.0f)
+            .ShowActions(false)
+            .DismissOnOutside(true);
+
+        auto& Col = AboutDialog->Content();
+        Col.Spacing(12.0f);
+
+        auto& Card = Col.Add<lg::Card>();
+        Card.Radius(18.0f).Padding(18.0f).Spacing(10.0f);
+
+        auto& Header = Card.Add<lg::Row>();
+        Header.Spacing(14.0f);
+        if (auto AppIcon = lgx::LoadAppIconImage(); !AppIcon.Empty())
+        {
+            Header.Add<lg::ImageView>(std::move(AppIcon))
+                .MinSize({ 48.0f, 48.0f })
+                .MaxSize({ 48.0f, 48.0f })
+                .Stretch(lg::ImageStretch::Uniform)
+                .CornerRadius(0.0f);
+        }
+        else
+        {
+            Header.Add<lg::IconView>(lg::Icon::Archive).Tile(lg::Color::Hex(0x1B85F5));
+        }
+
+        auto& TitleCol = Header.Add<lg::Column>();
+        TitleCol.Spacing(3.0f);
+        auto& TitleRow = TitleCol.Add<lg::Row>();
+        TitleRow.Spacing(8.0f);
+        TitleRow.Add<lg::Label>(L"PrismZip", lg::TextRole::Title);
+        TitleRow.Add<lg::Label>(
+            std::wstring(L"v") + PrismZip::Updater::kCurrentVersion,
+            lg::TextRole::Caption)
+            .Tone(lg::LabelTone::Secondary)
+            .Margin(lg::Thickness{ 0.0f, 6.0f, 0.0f, 0.0f });
+
+        TitleCol.Add<lg::Label>(
+            lgx::Loc(L"LiquidGlass File Archiver · Native Direct2D / DirectComposition",
+                     L"液态玻璃文件压缩管理器 · 原生 Direct2D / DirectComposition"),
+            lg::TextRole::Caption)
+            .Tone(lg::LabelTone::Secondary);
+
+        Card.Add<lg::Divider>();
+        Card.Add<lg::Label>(
+            lgx::Loc(
+                L"Built on NanaZip 7.0 (M2-Team) and 7-Zip (Igor Pavlov), powered by LiquidGlassUI (AGPL-3.0).",
+                L"基于 NanaZip 7.0 (M2-Team) 与 7-Zip (Igor Pavlov) 构建，融合 LiquidGlassUI (AGPL-3.0) 物理折射玻璃引擎。"),
+            lg::TextRole::Body)
+            .Tone(lg::LabelTone::Secondary)
+            .Wrap(true);
+
+        AboutUpdateStatusLabel = &Card.Add<lg::Label>(L"", lg::TextRole::Caption);
+        AboutUpdateStatusLabel->Tone(lg::LabelTone::Accent).Wrap(true).Visible(false);
+
+        auto& Footer = Col.Add<lg::Row>();
+        Footer.Spacing(10.0f);
+
+        AboutCheckUpdateBtn = &Footer.Add<lg::Button>(
+            lgx::Loc(L"Check for Updates", L"检查更新"),
+            lg::GlassSize::Small);
+        AboutCheckUpdateBtn->Icon(lg::Icon::ArrowReloadHorizontal, false)
+            .OnClick([this]()
+            {
+                if (HasAvailableUpdate)
+                {
+                    if (AboutDialog) AboutDialog->Close();
+                    ShowUpdateDialog(PendingUpdatePlan);
+                    StartUpdateDownload();
+                }
+                else
+                {
+                    CmdCheckForUpdates(false, true);
+                }
+            });
+
+        Footer.Add<lg::Spacer>();
+
+        AboutOkBtn = &Footer.Add<lg::Button>(lgx::Loc(L"OK", L"确定"), lg::GlassSize::Small);
+        AboutOkBtn->OnClick([this]()
+        {
+            if (AboutDialog) AboutDialog->Close();
+        });
+    }
+
+    void LiquidGlassFileManager::CmdOpenAbout()
+    {
+        BuildAboutDialog();
+        SyncUpdateButtonsUI();
+        if (AboutDialog)
+        {
+            AboutDialog->Open();
+        }
+    }
+
+    void LiquidGlassFileManager::SyncUpdateButtonsUI()
+    {
+        const bool Checking = UpdateChecking.load();
+        const lg::Color Accent = lg::Color::Hex(0x1B85F5);
+
+        std::wstring AvailSummary;
+        if (HasAvailableUpdate)
+        {
+            AvailSummary = std::wstring(lgx::Loc(L"Update available: v", L"发现新版本 v")) +
+                PendingUpdatePlan.LatestVersion;
+            if (PendingUpdatePlan.IsIncremental && !PendingUpdatePlan.DeltaFiles.empty())
+            {
+                AvailSummary += std::wstring(lgx::Loc(L" (delta ", L"（增量仅需 ")) +
+                    lgx::FormatBytes(PendingUpdatePlan.DeltaDownloadBytes, true) +
+                    std::wstring(lgx::Loc(L")", L"）"));
+            }
+        }
+
+        if (SettingsCheckUpdateBtn)
+        {
+            SettingsCheckUpdateBtn->Enabled(!Checking);
+            if (Checking)
+            {
+                SettingsCheckUpdateBtn->Text(lgx::Loc(L"Checking...", L"检查中..."))
+                    .Icon(lg::Icon::ArrowReloadHorizontal, false)
+                    .Selected(false);
+            }
+            else if (HasAvailableUpdate)
+            {
+                SettingsCheckUpdateBtn->Text(lgx::Loc(L"Update Now", L"立即更新"))
+                    .Icon(lg::Icon::Download01, false)
+                    .Selected(true, Accent);
+            }
+            else
+            {
+                SettingsCheckUpdateBtn->Text(lgx::Loc(L"Check Now", L"立即检查更新"))
+                    .Icon(lg::Icon::ArrowReloadHorizontal, false)
+                    .Selected(false);
+            }
+        }
+        if (SettingsUpdateCard)
+        {
+            if (HasAvailableUpdate)
+            {
+                SettingsUpdateCard->Description(AvailSummary);
+            }
+            else
+            {
+                SettingsUpdateCard->Description(
+                    std::wstring(lgx::Loc(L"Current v", L"当前版本 v")) +
+                    PrismZip::Updater::kCurrentVersion +
+                    std::wstring(lgx::Loc(L" · File-level incremental updates", L" · 支持增量更新仅下载变更文件")));
+            }
+        }
+
+        if (AboutCheckUpdateBtn)
+        {
+            AboutCheckUpdateBtn->Enabled(!Checking);
+            if (Checking)
+            {
+                AboutCheckUpdateBtn->Text(lgx::Loc(L"Checking...", L"检查中..."))
+                    .Icon(lg::Icon::ArrowReloadHorizontal, false)
+                    .Selected(false);
+            }
+            else if (HasAvailableUpdate)
+            {
+                AboutCheckUpdateBtn->Text(lgx::Loc(L"Update Now", L"立即更新"))
+                    .Icon(lg::Icon::Download01, false)
+                    .Selected(true, Accent);
+            }
+            else
+            {
+                AboutCheckUpdateBtn->Text(lgx::Loc(L"Check for Updates", L"检查更新"))
+                    .Icon(lg::Icon::ArrowReloadHorizontal, false)
+                    .Selected(false);
+            }
+        }
+        if (AboutOkBtn)
+        {
+            AboutOkBtn->Selected(!HasAvailableUpdate, Accent);
+        }
+        if (AboutUpdateStatusLabel && HasAvailableUpdate)
+        {
+            AboutUpdateStatusLabel->Tone(lg::LabelTone::Accent)
+                .Text(AvailSummary)
+                .Visible(true);
+        }
     }
 
     void LiquidGlassFileManager::BuildUpdateDialog()
@@ -4631,7 +4846,7 @@ namespace
         });
     }
 
-    void LiquidGlassFileManager::CmdCheckForUpdates(bool SilentAuto)
+    void LiquidGlassFileManager::CmdCheckForUpdates(bool SilentAuto, bool FromAbout)
     {
         if (UpdateChecking.load() || UpdateDownloading.load())
         {
@@ -4650,11 +4865,14 @@ namespace
         }
 
         UpdateChecking.store(true);
-        if (SettingsCheckUpdateBtn)
+        SyncUpdateButtonsUI();
+        if (FromAbout && AboutUpdateStatusLabel)
         {
-            SettingsCheckUpdateBtn->Enabled(false);
+            AboutUpdateStatusLabel->Tone(lg::LabelTone::Secondary)
+                .Text(lgx::Loc(L"Checking GitHub for updates...", L"正在检查 GitHub 最新版本..."))
+                .Visible(true);
         }
-        if (!SilentAuto && Toast)
+        if (!SilentAuto && !FromAbout && Toast)
         {
             Toast->Info(
                 lgx::Loc(L"Online Update", L"在线更新"),
@@ -4664,7 +4882,7 @@ namespace
         const std::wstring AppDir = PrismZip::Updater::GetCurrentAppDirectory();
         auto Disp = Win->Dispatcher();
 
-        UpdateWorkerThread = std::thread([this, AppDir, SilentAuto, Disp]()
+        UpdateWorkerThread = std::thread([this, AppDir, SilentAuto, FromAbout, Disp]()
         {
             auto Plan = PrismZip::Updater::CheckForUpdates(AppDir);
             if (Plan.Status != PrismZip::Updater::CheckStatus::NetworkError)
@@ -4672,34 +4890,54 @@ namespace
                 PrismZip::Updater::MarkAutoCheckCompleted();
             }
 
-            Disp.Post([this, Plan = std::move(Plan), SilentAuto]()
+            Disp.Post([this, Plan = std::move(Plan), SilentAuto, FromAbout]()
             {
                 UpdateChecking.store(false);
-                if (SettingsCheckUpdateBtn)
-                {
-                    SettingsCheckUpdateBtn->Enabled(true);
-                }
 
                 if (Plan.Status == PrismZip::Updater::CheckStatus::UpdateAvailable)
                 {
-                    ShowUpdateDialog(Plan);
+                    PendingUpdatePlan = Plan;
+                    HasAvailableUpdate = true;
+                    SyncUpdateButtonsUI();
+                    if (!FromAbout)
+                    {
+                        ShowUpdateDialog(Plan);
+                    }
                 }
                 else if (Plan.Status == PrismZip::Updater::CheckStatus::UpToDate)
                 {
-                    if (!SilentAuto && Toast)
+                    HasAvailableUpdate = false;
+                    SyncUpdateButtonsUI();
+                    const std::wstring Msg =
+                        std::wstring(lgx::Loc(L"PrismZip v", L"当前版本 PrismZip v")) +
+                        PrismZip::Updater::kCurrentVersion +
+                        std::wstring(lgx::Loc(L" is up to date.", L" 已是最新。"));
+                    if (FromAbout && AboutUpdateStatusLabel)
                     {
-                        Toast->Success(
-                            lgx::Loc(L"Up to Date", L"已是最新版本"),
-                            std::wstring(lgx::Loc(L"PrismZip v", L"当前版本 PrismZip v")) +
-                            PrismZip::Updater::kCurrentVersion +
-                            std::wstring(lgx::Loc(L" is up to date.", L" 已是最新。")));
+                        AboutUpdateStatusLabel->Tone(lg::LabelTone::Success)
+                            .Text(Msg)
+                            .Visible(true);
+                    }
+                    else if (!SilentAuto && Toast)
+                    {
+                        Toast->Success(lgx::Loc(L"Up to Date", L"已是最新版本"), Msg);
                     }
                 }
-                else if (!SilentAuto && Toast)
+                else
                 {
-                    Toast->Error(
-                        lgx::Loc(L"Update Check Failed", L"检查更新失败"),
-                        Plan.ErrorMessage);
+                    SyncUpdateButtonsUI();
+                    if (FromAbout && AboutUpdateStatusLabel)
+                    {
+                        AboutUpdateStatusLabel->Tone(lg::LabelTone::Danger)
+                            .Text(Plan.ErrorMessage)
+                            .Visible(true);
+                    }
+                    else if (!SilentAuto && Toast)
+                    {
+                        Toast->Error(
+                            lgx::Loc(L"Update Check Failed", L"检查更新失败"),
+                            Plan.ErrorMessage);
+                    }
                 }
             });
         });

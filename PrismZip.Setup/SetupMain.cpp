@@ -1182,7 +1182,7 @@ namespace
             SubRow.Add<lg::Label>(
                 IsUninstall
                     ? lgx::Loc(L"Remove PrismZip from your computer", L"从当前计算机中移除 PrismZip")
-                    : lgx::Loc(L"v1.0 · Liquid Glass Archive Manager", L"v1.0 · 液态玻璃现代压缩管理器"),
+                    : lgx::Loc(L"v1.0.0 · Liquid Glass Archive Manager", L"v1.0.0 · 液态玻璃现代压缩管理器"),
                 lg::TextRole::Caption)
                 .Tone(lg::LabelTone::Secondary);
             SubRow.Add<lg::Spacer>();

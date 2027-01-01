@@ -427,7 +427,12 @@ EXTERN_C INT WINAPI K7ModernShowAboutDialog(
     }
     auto& TitleCol = Header.Add<lg::Column>();
     TitleCol.Spacing(2.0f);
-    TitleCol.Add<lg::Label>(L"PrismZip · 1.0", lg::TextRole::Title);
+    auto& TitleRow = TitleCol.Add<lg::Row>();
+    TitleRow.Spacing(8.0f);
+    TitleRow.Add<lg::Label>(L"PrismZip", lg::TextRole::Title);
+    TitleRow.Add<lg::Label>(L"v1.0.0", lg::TextRole::Caption)
+        .Tone(lg::LabelTone::Secondary)
+        .Margin(lg::Thickness{ 0.0f, 6.0f, 0.0f, 0.0f });
     TitleCol.Add<lg::Label>(
         lgx::Loc(L"LiquidGlass File Archiver · Native Direct2D / DirectComposition",
                  L"液态玻璃文件压缩管理器 · 原生 Direct2D / DirectComposition"),
