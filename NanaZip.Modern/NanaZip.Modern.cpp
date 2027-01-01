@@ -1263,11 +1263,12 @@ EXTERN_C INT WINAPI K7ModernShowExtractDialog(
     bool Open = true;
     int Result = IDCANCEL;
     auto Chrome = lgx::BuildModalChrome(Win, TitleText);
+    Chrome.Body->Padding(0.0f).Spacing(0.0f);
 
     auto& Scroll = Chrome.Body->Add<lg::Scroll>();
     Scroll.Grow(1);
     auto& Content = Scroll.Add<lg::Column>();
-    Content.Spacing(12.0f).Margin({ 0.0f, 0.0f, 12.0f, 0.0f });
+    Content.Padding(24.0f, 14.0f, 24.0f, 36.0f).Spacing(14.0f);
 
     // Destination Card
     auto& DestCard = Content.Add<lg::Card>();
@@ -1449,7 +1450,7 @@ EXTERN_C INT WINAPI K7ModernShowExtractDialog(
     };
 
     auto& Footer = Chrome.Body->Add<lg::Row>();
-    Footer.Spacing(10.0f);
+    Footer.Padding(24.0f, 10.0f, 24.0f, 18.0f).Spacing(10.0f);
     Footer.Add<lg::Spacer>();
     Footer.Add<lg::Button>(lgx::Loc(L"Cancel", L"取消"), lg::GlassSize::Small)
         .OnClick([&]() { Result = IDCANCEL; Open = false; Win.Close(); });
@@ -1497,11 +1498,12 @@ EXTERN_C INT WINAPI K7ModernShowCompressDialog(
     bool Open = true;
     int Result = IDCANCEL;
     auto Chrome = lgx::BuildModalChrome(Win, TitleText);
+    Chrome.Body->Padding(0.0f).Spacing(0.0f);
 
     auto& Scroll = Chrome.Body->Add<lg::Scroll>();
     Scroll.Grow(1);
     auto& Content = Scroll.Add<lg::Column>();
-    Content.Spacing(12.0f).Margin({ 0.0f, 0.0f, 12.0f, 0.0f });
+    Content.Padding(24.0f, 14.0f, 24.0f, 36.0f).Spacing(14.0f);
 
     // Archive Destination Card
     auto& PathCard = Content.Add<lg::Card>();
@@ -1687,7 +1689,7 @@ EXTERN_C INT WINAPI K7ModernShowCompressDialog(
     };
 
     auto& Footer = Chrome.Body->Add<lg::Row>();
-    Footer.Spacing(10.0f);
+    Footer.Padding(24.0f, 10.0f, 24.0f, 18.0f).Spacing(10.0f);
     Footer.Add<lg::Spacer>();
     Footer.Add<lg::Button>(lgx::Loc(L"Cancel", L"取消"), lg::GlassSize::Small)
         .OnClick([&]() { Result = IDCANCEL; Open = false; Win.Close(); });

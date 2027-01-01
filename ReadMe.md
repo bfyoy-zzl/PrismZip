@@ -90,7 +90,7 @@
 
 ### Native Setup Installer & Online Incremental Updates
 - **Standard `.exe` Installer**: Single-file LiquidGlass setup (`PrismZip-Setup-*-x64.exe`) with custom install path, Desktop shortcut, Explorer context menu, default archiver registration, locked-DLL safe overwrite, and a lightweight `Uninstall.exe` registered in Windows Apps & Features.
-- **File-Level Delta Updates**: Built-in **Automatic Update Check** toggle and **Check Now** button in both **Settings** and **About**. Compares local SHA-256 hashes against GitHub Release `update-manifest.json` and downloads only changed files as LZX-compressed `.cab` deltas (e.g., ~1 MB instead of ~7.6 MB when only `PrismZip.exe` changes), with SHA-256 verification and automatic rollback on failure.
+- **File-Level Delta Updates**: Built-in **Automatic Update Check** toggle and **Check Now** button in both **Settings** and **About**. Uses **HTTP Range requests** directly against the GitHub Release portable `.zip` Central Directory to diff local CRC-32/sizes and download only changed entries (e.g., ~1.2 MB instead of ~7.6 MB when only `PrismZip.exe` changes), with CRC-32 verification and automatic rollback on failure — keeping GitHub Releases completely clean with zero extra delta files.
 
 ### Performance & Memory Optimizations
 - 64-slot virtualized `TextRun` recycling for large archives and directories.
@@ -141,9 +141,6 @@ powershell -ExecutionPolicy Bypass -File .\PackPortable.ps1
 
 # 2. Build & package the standalone LiquidGlass .exe installer
 powershell -ExecutionPolicy Bypass -File .\PackInstaller.ps1
-
-# 3. Generate full GitHub Release bundle (Setup exe + Portable zip + update-manifest.json + LZX delta cabs)
-powershell -ExecutionPolicy Bypass -File .\BuildReleaseAssets.ps1 -Version 1.0.0 -Notes "Release notes"
 ```
 
 ---

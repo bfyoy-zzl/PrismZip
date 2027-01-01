@@ -46,16 +46,14 @@ private:
 
 StackPanel& StackPanel::Comfortable() {
     spacing_ = 12.0f;
-    padding_h_ = 16.0f;
-    padding_v_ = 16.0f;
+    padding_l_ = padding_t_ = padding_r_ = padding_b_ = 16.0f;
     Relayout();
     return *this;
 }
 
 StackPanel& StackPanel::Dense() {
     spacing_ = 4.0f;
-    padding_h_ = 8.0f;
-    padding_v_ = 8.0f;
+    padding_l_ = padding_t_ = padding_r_ = padding_b_ = 8.0f;
     Relayout();
     return *this;
 }
@@ -76,12 +74,14 @@ void Spacer::Draw(Painter&, const Theme&) {}
 
 Size StackPanel::Measure(Size available, const Theme& theme) {
     const bool vertical = orientation_ == Orientation::Vertical;
-    const float pad_main = vertical ? padding_v_ : padding_h_;
-    const float pad_cross = vertical ? padding_h_ : padding_v_;
+    const float pad_main_start = vertical ? padding_t_ : padding_l_;
+    const float pad_main_end = vertical ? padding_b_ : padding_r_;
+    const float pad_cross_start = vertical ? padding_l_ : padding_t_;
+    const float pad_cross_end = vertical ? padding_r_ : padding_b_;
     const float available_cross =
-        std::max(0.0f, (vertical ? available.w : available.h) - pad_cross * 2.0f);
+        std::max(0.0f, (vertical ? available.w : available.h) - (pad_cross_start + pad_cross_end));
     const float available_main =
-        (vertical ? available.h : available.w) - pad_main * 2.0f;
+        (vertical ? available.h : available.w) - (pad_main_start + pad_main_end);
     const Size unconstrained =
         vertical ? Size{available_cross, kInf} : Size{kInf, available_cross};
 
@@ -178,9 +178,9 @@ Size StackPanel::Measure(Size available, const Theme& theme) {
         }
     }
 
-    const float along = pad_main * 2.0f + non_grow_main + grow_main + spacing_total;
-    return vertical ? Size{cross + padding_h_ * 2.0f, along}
-                    : Size{along, cross + padding_v_ * 2.0f};
+    const float along = pad_main_start + pad_main_end + non_grow_main + grow_main + spacing_total;
+    return vertical ? Size{cross + padding_l_ + padding_r_, along}
+                    : Size{along, cross + padding_t_ + padding_b_};
 }
 
 void StackPanel::Arrange(const Rect& absolute) {
@@ -188,10 +188,12 @@ void StackPanel::Arrange(const Rect& absolute) {
     const bool vertical = orientation_ == Orientation::Vertical;
     const float main_size = vertical ? absolute.h : absolute.w;
     const float cross_size = vertical ? absolute.w : absolute.h;
-    const float pad_main = vertical ? padding_v_ : padding_h_;
-    const float pad_cross = vertical ? padding_h_ : padding_v_;
-    const float inner_main = std::max(0.0f, main_size - pad_main * 2.0f);
-    const float inner_cross = std::max(0.0f, cross_size - pad_cross * 2.0f);
+    const float pad_main_start = vertical ? padding_t_ : padding_l_;
+    const float pad_main_end = vertical ? padding_b_ : padding_r_;
+    const float pad_cross_start = vertical ? padding_l_ : padding_t_;
+    const float pad_cross_end = vertical ? padding_r_ : padding_b_;
+    const float inner_main = std::max(0.0f, main_size - (pad_main_start + pad_main_end));
+    const float inner_cross = std::max(0.0f, cross_size - (pad_cross_start + pad_cross_end));
 
     float grow_total = 0.0f;
     float natural_sum = 0.0f;
@@ -227,7 +229,7 @@ void StackPanel::Arrange(const Rect& absolute) {
     }
 
     float extra = inner_main - used;
-    float origin = pad_main;
+    float origin = pad_main_start;
     float gap = spacing_;
     if (grow_total <= 0.0f && extra > 0.0f) {
         switch (main_align_) {
@@ -257,7 +259,7 @@ void StackPanel::Arrange(const Rect& absolute) {
         const Size& desired = ChildDesired(i);
         const float along = along_size[i];
         const float cross = vertical ? desired.w : desired.h;
-        float cross_pos = pad_cross;
+        float cross_pos = pad_cross_start;
         // Stretch 交叉轴拉满容器内宽，不得按期望尺寸撑出父级（折叠侧栏会溢到内容区）。
         float cross_extent = inner_cross;
         const bool stretch = cross_align_ == CrossAlign::Stretch || Child(i).FillsCross();
@@ -267,10 +269,10 @@ void StackPanel::Arrange(const Rect& absolute) {
             cross_extent = fit;
         } else if (!stretch && cross_align_ == CrossAlign::Center) {
             cross_extent = fit;
-            cross_pos = pad_cross + (inner_cross - fit) * 0.5f;
+            cross_pos = pad_cross_start + (inner_cross - fit) * 0.5f;
         } else if (!stretch && cross_align_ == CrossAlign::End) {
             cross_extent = fit;
-            cross_pos = pad_cross + std::max(0.0f, inner_cross - fit);
+            cross_pos = pad_cross_start + std::max(0.0f, inner_cross - fit);
         }
         const Rect slot = vertical ? Rect{cross_pos, position, cross_extent, along}
                                    : Rect{position, cross_pos, along, cross_extent};

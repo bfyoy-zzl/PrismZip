@@ -951,7 +951,8 @@ namespace
         {
             if (std::wcsstr(ClassName, L"Windows.UI.") ||
                 std::wcsstr(ClassName, L"Mile.Xaml.") ||
-                std::wcsstr(ClassName, L"Xaml_WindowedPopupClass"))
+                std::wcsstr(ClassName, L"Xaml_WindowedPopupClass") ||
+                0 == std::wcscmp(ClassName, L"LgRuntimeWindow"))
             {
                 return true;
             }

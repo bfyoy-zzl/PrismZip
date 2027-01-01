@@ -414,20 +414,24 @@ bool Window::Create() {
         return true;
     }
     if (options_.popup) {
-        // 弹出层自绘圆角与阴影：关掉 Win11 的系统圆角裁剪与 DWM 过渡动画。
+        // 弹出层自绘圆角与阴影：关掉 Win11 的系统圆角裁剪、系统背景材质与 DWM 过渡动画。
         const DWORD corner = 1;   // DWMWCP_DONOTROUND
         DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
+        const DWORD backdrop_none = 1;   // DWMSBT_NONE
+        DwmSetWindowAttribute(hwnd, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop_none, sizeof(backdrop_none));
         const BOOL no_transition = TRUE;
         DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &no_transition, sizeof(no_transition));
         return true;
     }
     if (options_.corner_radius > 0.0f) {
         if (!options_.caption && options_.corner_radius > 10.0f) {
-            // 大圆角模式：关闭 Win11 8px 系统圆角与边框，完全由 DirectComposition 按实际 corner_radius 透明裁剪，避免四角露出 8px 灰影
+            // 大圆角模式：关闭 Win11 8px 系统圆角、边框与系统 Mica/Acrylic 背景，完全由 DirectComposition 按实际 corner_radius 透明裁剪，避免四角露出直角/灰影
             const DWORD corner = 1;   // DWMWCP_DONOTROUND
             DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
             const COLORREF no_border = 0xFFFFFFFEu;   // DWMWA_COLOR_NONE
             DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &no_border, sizeof(no_border));
+            const DWORD backdrop_none = 1;   // DWMSBT_NONE
+            DwmSetWindowAttribute(hwnd, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop_none, sizeof(backdrop_none));
         } else {
             const DWORD corner = 2;   // DWMWCP_ROUND
             DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
@@ -906,7 +910,17 @@ bool Window::RenderBackdrop() {
         }
     }
     const Color b = backdrop_.base;
-    dc->Clear(D2D1::ColorF(b.r * b.a, b.g * b.a, b.b * b.a, b.a));
+    if (pushed_mask) {
+        if (b.a > 0.0f) {
+            ComPtr<ID2D1SolidColorBrush> base_brush;
+            if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(b.r, b.g, b.b, b.a), &base_brush))) {
+                dc->FillRectangle(D2D1::RectF(0.0f, 0.0f, static_cast<float>(g.back_w), static_cast<float>(g.back_h)),
+                                  base_brush.Get());
+            }
+        }
+    } else {
+        dc->Clear(D2D1::ColorF(b.r * b.a, b.g * b.a, b.b * b.a, b.a));
+    }
     ShaderConstants c{};
     FillShaderConstants(c, backdrop_.params, static_cast<float>(g.back_w), static_cast<float>(g.back_h), scale_ * backdrop_.resolution,
                         backdrop_.params.time + backdrop_time_);
@@ -1065,7 +1079,14 @@ bool Window::RenderFrame() {
     const bool touches_edge = custom_round && cs.w > 2.0f && cs.h > 2.0f && (
         clip.x < 3.0f || clip.y < 3.0f || clip.Right() > cs.w - 3.0f || clip.Bottom() > cs.h - 3.0f);
     if (touches_corner) {
-        dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        ComPtr<ID2D1SolidColorBrush> clear_brush;
+        if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), &clear_brush))) {
+            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            dc->FillRectangle(D2D1::RectF(clip.x, clip.y, clip.Right(), clip.Bottom()), clear_brush.Get());
+            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        } else {
+            dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+        }
         if (!gpu_->ui_mask || std::fabs(gpu_->ui_mask_w - cs.w) > 0.01f ||
             std::fabs(gpu_->ui_mask_h - cs.h) > 0.01f || std::fabs(gpu_->ui_mask_r - rr) > 0.01f) {
             gpu_->ui_mask.Reset();
@@ -1087,7 +1108,11 @@ bool Window::RenderFrame() {
             pushed_ui_mask = true;
         }
     }
-    dc->Clear(D2D1::ColorF(c.r * c.a, c.g * c.a, c.b * c.a, c.a));
+    if (!pushed_ui_mask) {
+        dc->Clear(D2D1::ColorF(c.r * c.a, c.g * c.a, c.b * c.a, c.a));
+    } else if (c.a > 0.0f) {
+        painter_->FillRect(clip, c);
+    }
     Paint(*painter_, clip);
     if (touches_edge) {
         const bool dark = HostTheme().dark;

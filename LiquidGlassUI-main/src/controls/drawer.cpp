@@ -9,20 +9,20 @@ namespace lg {
 Drawer::Drawer()
     : ModalSurface(380.0f, Place::Right), title_(stack_.Add<Row>().Add<Label>()),
       scroll_(stack_.Add<Scroll>()), content_(scroll_.Add<Column>()) {
-    stack_.Padding(0.0f, 12.0f);
+    stack_.Padding(0.0f, 12.0f, 0.0f, 0.0f);
     scroll_.Grow();
     dismiss_outside_ = true;
     auto& header = static_cast<Row&>(*title_.Parent());
-    header.Padding(22.0f, 0.0f).Spacing(12.0f).AlignCross(CrossAlign::Center);
+    header.Padding(24.0f, 0.0f, 24.0f, 4.0f).Spacing(12.0f).AlignCross(CrossAlign::Center);
     title_.Role(TextRole::Title).Grow();
     header.Add<Button>().Icon(Icon::Cancel01).Quiet().AccessibleName(L"Close").OnClick([this] { Close(); });
-    content_.Padding(22.0f, 4.0f).Spacing(14.0f);
+    content_.Padding(24.0f, 14.0f, 24.0f, 36.0f).Spacing(14.0f);
 }
 
 Row& Drawer::Actions() {
     if (!actions_) {
         actions_ = &stack_.Add<Row>();
-        actions_->Padding(22.0f, 0.0f).Spacing(10.0f).AlignCross(CrossAlign::Center);
+        actions_->Padding(24.0f, 10.0f, 24.0f, 12.0f).Spacing(10.0f).AlignCross(CrossAlign::Center);
     }
     return *actions_;
 }

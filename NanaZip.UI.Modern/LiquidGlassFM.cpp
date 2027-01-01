@@ -1341,9 +1341,9 @@ namespace
             lg::TextRole::CaptionStrong);
         DragHint->Tone(lg::LabelTone::Accent).Visible(false);
 
-        // File table inside frosted DropCard + ContextArea
+        // File table inside frosted DropCard + ContextArea (concentric with DataGrid's 18 DIP + 0.5 stroke radius at 6 DIP padding)
         auto& GridCard = Root->Add<FileDropCard>();
-        GridCard.Grow(1).Padding(6.0f);
+        GridCard.Radius(24.5f).Grow(1).Padding(6.0f);
         GridCard.OnDrop = [this](std::vector<std::wstring> Paths) { HandleDroppedFiles(Paths); };
         GridCard.OnDragState = [this](bool Over)
         {

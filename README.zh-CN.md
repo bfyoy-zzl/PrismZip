@@ -90,7 +90,7 @@
 
 ### 原生液态玻璃安装包 & 在线增量更新
 - **精致简约标准 `.exe` 安装包**：单文件自解压安装程序（`PrismZip-Setup-*-x64.exe`），默认当前用户目录安装免 UAC 弹窗，支持自定义路径、创建桌面图标、启用右键菜单、注册文件关联、被占用 DLL 原地安全覆盖升级，并自动生成独立精简 `Uninstall.exe` 写入系统“应用和功能”。
-- **文件级在线增量更新**：设置与“关于”弹窗均内置在线更新功能，支持 **自动检查更新** 开关与 **立即检查更新** 按钮（发现新版本后自动切换为 **立即更新** 按钮）。通过对比 GitHub Release 中的 `update-manifest.json` 与本地文件 SHA-256，仅下载变更文件的 LZX 差分包（如仅主程序变更时只需下载约 **1 MB**，节省约 **85%** 流量），全程 SHA-256 完整性校验并支持失败自动回滚。
+- **文件级在线增量更新**：设置与“关于”弹窗均内置在线更新功能，支持 **自动检查更新** 开关与 **立即检查更新** 按钮（发现新版本后自动切换为 **立即更新** 按钮）。通过 **HTTP Range 分片直读** GitHub Release 便携版 `.zip` 的中央目录并比对本地文件 CRC-32 与大小，仅按字节区间下载有变更的文件（如仅主程序变更时只需下载约 **1.2 MB**，节省约 **80%+** 流量），全程 CRC-32 完整性校验并支持失败自动回滚，同时保持 Release 页面极简清爽、无额外差分杂文件。
 
 ### 性能与内存优化
 - 64 槽位虚拟化 `TextRun` 文本对象复用，流畅浏览大目录与大型压缩包。
@@ -141,9 +141,6 @@ powershell -ExecutionPolicy Bypass -File .\PackPortable.ps1
 
 # 2. 编译并打包液态玻璃标准 .exe 安装包
 powershell -ExecutionPolicy Bypass -File .\PackInstaller.ps1
-
-# 3. 一键生成 GitHub Release 完整产物（安装包 + 便携包 + update-manifest.json + 增量差分包）
-powershell -ExecutionPolicy Bypass -File .\BuildReleaseAssets.ps1 -Version 1.0.0 -Notes "更新说明"
 ```
 
 ---

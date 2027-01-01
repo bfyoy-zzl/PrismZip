@@ -1,8 +1,8 @@
 /*
  * PROJECT:    PrismZip
  * FILE:       PrismZipUpdater.h
- * PURPOSE:    Online incremental (delta) updater powered by GitHub Releases,
- *             WinHTTP, BCrypt SHA-256, and Cabinet.dll LZX decompression.
+ * PURPOSE:    Online incremental (delta) updater powered by GitHub Releases
+ *             and HTTP Range partial downloads directly from the portable ZIP.
  */
 
 #pragma once
@@ -22,10 +22,12 @@ namespace PrismZip::Updater
     struct DeltaFileEntry
     {
         std::wstring RelativePath;
-        std::wstring Sha256;
-        std::wstring DownloadUrl;
-        std::wstring Format; // "cab" or "raw"
-        uint64_t FileSize = 0;
+        uint16_t CompressionMethod = 0; // 0 = Store, 8 = Deflate
+        uint32_t Crc32 = 0;
+        uint32_t CompressedSize = 0;
+        uint32_t UncompressedSize = 0;
+        uint32_t LocalHeaderOffset = 0;
+        uint16_t NameLength = 0;
         uint64_t DownloadSize = 0;
     };
 
@@ -46,15 +48,17 @@ namespace PrismZip::Updater
         std::wstring HtmlUrl = kReleasesPageUrl;
         std::wstring ErrorMessage;
 
+        // HTTP Range incremental delta plan directly against Portable ZIP
         bool IsIncremental = false;
+        std::wstring PortableZipUrl;
+        uint64_t PortableZipSize = 0;
         uint32_t TotalManifestFiles = 0;
         std::vector<DeltaFileEntry> DeltaFiles;
         uint64_t DeltaDownloadBytes = 0;
         uint64_t FullPackageBytes = 0;
 
-        // Fallback full installer (used when update-manifest.json is unavailable)
+        // Fallback full installer (used if HTTP Range or portable ZIP is unavailable)
         std::wstring InstallerUrl;
-        std::wstring InstallerSha256;
         uint64_t InstallerSize = 0;
     };
 
@@ -64,14 +68,13 @@ namespace PrismZip::Updater
     void MarkAutoCheckCompleted();
 
     bool IsNewerVersion(const std::wstring& RemoteVersion, const std::wstring& LocalVersion);
-    std::wstring ComputeFileSha256Hex(const std::wstring& FilePath);
+    bool ComputeFileCrc32AndSize(const std::wstring& FilePath, uint32_t& OutCrc32, uint64_t& OutSize);
     std::wstring GetCurrentAppDirectory();
 
-    // Queries GitHub Releases latest and computes exact file-level delta diff against AppDir.
+    // Queries GitHub Releases latest and computes exact file-level delta diff via HTTP Range on the portable ZIP.
     UpdatePlan CheckForUpdates(const std::wstring& AppDir);
 
-    // Downloads & verifies all delta files (or fallback installer) into a staging folder.
-    // Returns true and populates OutApplyScriptPath on success.
+    // Downloads & verifies only changed ZIP entries via HTTP Range (or fallback installer) into a staging folder.
     bool DownloadAndStageUpdate(
         const UpdatePlan& Plan,
         const std::wstring& AppDir,

@@ -1,7 +1,8 @@
 /*
  * PROJECT:    PrismZip
  * FILE:       PrismZipUpdater.cpp
- * PURPOSE:    Native WinHTTP + BCrypt SHA-256 + Cabinet.dll incremental updater
+ * PURPOSE:    Native WinHTTP HTTP-Range ZIP delta updater with RFC 1951 Inflate
+ *             and CRC-32 verification (zero extra release clutter).
  */
 
 #include "PrismZipUpdater.h"
@@ -9,8 +10,6 @@
 
 #include <Windows.h>
 #include <winhttp.h>
-#include <bcrypt.h>
-#include <fdi.h>
 #include <shlobj.h>
 
 #include <algorithm>
@@ -23,9 +22,12 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
-#include <memory>
-#include <sstream>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
 #include <variant>
+#include <vector>
 
 namespace lgx = NanaZip::LiquidGlass;
 namespace fs = std::filesystem;
@@ -41,16 +43,10 @@ namespace PrismZip::Updater
 
         std::wstring Utf8ToWide(std::string_view Utf8)
         {
-            if (Utf8.empty())
-            {
-                return {};
-            }
+            if (Utf8.empty()) return {};
             const int Len = ::MultiByteToWideChar(
                 CP_UTF8, 0, Utf8.data(), static_cast<int>(Utf8.size()), nullptr, 0);
-            if (Len <= 0)
-            {
-                return {};
-            }
+            if (Len <= 0) return {};
             std::wstring Out(static_cast<size_t>(Len), L'\0');
             ::MultiByteToWideChar(
                 CP_UTF8, 0, Utf8.data(), static_cast<int>(Utf8.size()), Out.data(), Len);
@@ -59,16 +55,10 @@ namespace PrismZip::Updater
 
         std::string WideToUtf8(std::wstring_view Wide)
         {
-            if (Wide.empty())
-            {
-                return {};
-            }
+            if (Wide.empty()) return {};
             const int Len = ::WideCharToMultiByte(
                 CP_UTF8, 0, Wide.data(), static_cast<int>(Wide.size()), nullptr, 0, nullptr, nullptr);
-            if (Len <= 0)
-            {
-                return {};
-            }
+            if (Len <= 0) return {};
             std::string Out(static_cast<size_t>(Len), '\0');
             ::WideCharToMultiByte(
                 CP_UTF8, 0, Wide.data(), static_cast<int>(Wide.size()), Out.data(), Len, nullptr, nullptr);
@@ -78,10 +68,7 @@ namespace PrismZip::Updater
         std::wstring ToLowerW(std::wstring_view Text)
         {
             std::wstring Out(Text);
-            for (auto& Ch : Out)
-            {
-                Ch = static_cast<wchar_t>(std::towlower(Ch));
-            }
+            for (auto& Ch : Out) Ch = static_cast<wchar_t>(std::towlower(Ch));
             return Out;
         }
 
@@ -90,6 +77,361 @@ namespace PrismZip::Updater
             using namespace std::chrono;
             return static_cast<uint64_t>(
                 duration_cast<seconds>(system_clock::now().time_since_epoch()).count());
+        }
+
+        uint16_t ReadLE16(const uint8_t* P) noexcept
+        {
+            return static_cast<uint16_t>(P[0]) | (static_cast<uint16_t>(P[1]) << 8);
+        }
+
+        uint32_t ReadLE32(const uint8_t* P) noexcept
+        {
+            return static_cast<uint32_t>(P[0]) |
+                   (static_cast<uint32_t>(P[1]) << 8) |
+                   (static_cast<uint32_t>(P[2]) << 16) |
+                   (static_cast<uint32_t>(P[3]) << 24);
+        }
+
+        // ---------------------------------------------------------------------
+        // IEEE 802.3 CRC-32 (ZIP standard)
+        // ---------------------------------------------------------------------
+
+        const std::array<uint32_t, 256>& GetCrc32Table() noexcept
+        {
+            static const std::array<uint32_t, 256> Table = []()
+            {
+                std::array<uint32_t, 256> T{};
+                for (uint32_t i = 0; i < 256; ++i)
+                {
+                    uint32_t C = i;
+                    for (int k = 0; k < 8; ++k)
+                    {
+                        C = (C & 1u) ? (0xEDB88320u ^ (C >> 1)) : (C >> 1);
+                    }
+                    T[i] = C;
+                }
+                return T;
+            }();
+            return Table;
+        }
+
+        uint32_t UpdateCrc32(uint32_t Crc, const uint8_t* Data, size_t Len) noexcept
+        {
+            const auto& T = GetCrc32Table();
+            uint32_t C = Crc ^ 0xFFFFFFFFu;
+            for (size_t i = 0; i < Len; ++i)
+            {
+                C = T[(C ^ Data[i]) & 0xFFu] ^ (C >> 8);
+            }
+            return C ^ 0xFFFFFFFFu;
+        }
+
+        // ---------------------------------------------------------------------
+        // Self-Contained RFC 1951 Raw DEFLATE Inflater
+        // ---------------------------------------------------------------------
+
+        struct BitReader
+        {
+            const uint8_t* Data = nullptr;
+            size_t Size = 0;
+            size_t BytePos = 0;
+            uint32_t BitBuf = 0;
+            int BitCount = 0;
+
+            bool EnsureBits(int Count) noexcept
+            {
+                while (BitCount < Count)
+                {
+                    if (BytePos >= Size) return false;
+                    BitBuf |= static_cast<uint32_t>(Data[BytePos++]) << BitCount;
+                    BitCount += 8;
+                }
+                return true;
+            }
+
+            bool ReadBits(int Count, uint32_t& Out) noexcept
+            {
+                if (Count == 0) { Out = 0; return true; }
+                if (!EnsureBits(Count)) return false;
+                Out = BitBuf & ((1u << Count) - 1u);
+                BitBuf >>= Count;
+                BitCount -= Count;
+                return true;
+            }
+
+            void AlignByte() noexcept
+            {
+                const int Drop = BitCount & 7;
+                BitBuf >>= Drop;
+                BitCount -= Drop;
+            }
+
+            bool ReadAlignedBytes(uint8_t* Dst, size_t Len) noexcept
+            {
+                AlignByte();
+                while (BitCount >= 8 && Len > 0)
+                {
+                    *Dst++ = static_cast<uint8_t>(BitBuf & 0xFFu);
+                    BitBuf >>= 8;
+                    BitCount -= 8;
+                    --Len;
+                }
+                if (BytePos + Len > Size) return false;
+                if (Len > 0)
+                {
+                    std::memcpy(Dst, Data + BytePos, Len);
+                    BytePos += Len;
+                }
+                return true;
+            }
+        };
+
+        struct HuffmanTable
+        {
+            static constexpr int kMaxBits = 15;
+            std::array<int, kMaxBits + 1> Count{};
+            std::vector<uint16_t> Symbols;
+
+            bool Build(const uint8_t* Lengths, int NumSymbols)
+            {
+                Count.fill(0);
+                for (int i = 0; i < NumSymbols; ++i)
+                {
+                    if (Lengths[i] > kMaxBits) return false;
+                    Count[Lengths[i]]++;
+                }
+                if (Count[0] == NumSymbols)
+                {
+                    Symbols.clear();
+                    return true;
+                }
+
+                int Left = 1;
+                for (int Len = 1; Len <= kMaxBits; ++Len)
+                {
+                    Left <<= 1;
+                    Left -= Count[Len];
+                    if (Left < 0) return false;
+                }
+
+                std::array<int, kMaxBits + 1> Offsets{};
+                Offsets[1] = 0;
+                for (int Len = 1; Len < kMaxBits; ++Len)
+                {
+                    Offsets[Len + 1] = Offsets[Len] + Count[Len];
+                }
+
+                Symbols.assign(static_cast<size_t>(NumSymbols), 0);
+                for (int Sym = 0; Sym < NumSymbols; ++Sym)
+                {
+                    const uint8_t L = Lengths[Sym];
+                    if (L != 0)
+                    {
+                        Symbols[static_cast<size_t>(Offsets[L]++)] = static_cast<uint16_t>(Sym);
+                    }
+                }
+                return true;
+            }
+
+            bool Decode(BitReader& Br, uint16_t& OutSym) const noexcept
+            {
+                int Code = 0;
+                int First = 0;
+                int Index = 0;
+                for (int Len = 1; Len <= kMaxBits; ++Len)
+                {
+                    uint32_t Bit = 0;
+                    if (!Br.ReadBits(1, Bit)) return false;
+                    Code |= static_cast<int>(Bit);
+                    const int Cnt = Count[Len];
+                    if (Code - Cnt < First)
+                    {
+                        OutSym = Symbols[static_cast<size_t>(Index + (Code - First))];
+                        return true;
+                    }
+                    Index += Cnt;
+                    First = (First + Cnt) << 1;
+                    Code <<= 1;
+                }
+                return false;
+            }
+        };
+
+        bool InflateRaw(const uint8_t* Src, size_t SrcLen, std::vector<uint8_t>& Dst, size_t ExpectedSize)
+        {
+            static constexpr uint16_t kLenBase[29] = {
+                3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+                35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258
+            };
+            static constexpr uint8_t kLenExtra[29] = {
+                0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+                3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0
+            };
+            static constexpr uint16_t kDistBase[30] = {
+                1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+                257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+                8193, 12289, 16385, 24577
+            };
+            static constexpr uint8_t kDistExtra[30] = {
+                0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+                7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13
+            };
+            static constexpr uint8_t kCodeLenOrder[19] = {
+                16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15
+            };
+
+            Dst.clear();
+            if (ExpectedSize > 0 && ExpectedSize <= 128 * 1024 * 1024)
+            {
+                Dst.reserve(ExpectedSize);
+            }
+
+            BitReader Br{ Src, SrcLen, 0, 0, 0 };
+            uint32_t BFinal = 0;
+
+            do
+            {
+                uint32_t BType = 0;
+                if (!Br.ReadBits(1, BFinal) || !Br.ReadBits(2, BType)) return false;
+
+                if (BType == 0)
+                {
+                    uint8_t Hdr[4]{};
+                    if (!Br.ReadAlignedBytes(Hdr, 4)) return false;
+                    const uint16_t Len = ReadLE16(Hdr);
+                    const uint16_t NLen = ReadLE16(Hdr + 2);
+                    if (static_cast<uint16_t>(~Len) != NLen) return false;
+                    const size_t OldSize = Dst.size();
+                    Dst.resize(OldSize + Len);
+                    if (!Br.ReadAlignedBytes(Dst.data() + OldSize, Len)) return false;
+                }
+                else if (BType == 1 || BType == 2)
+                {
+                    HuffmanTable LitLenTable, DistTable;
+                    if (BType == 1)
+                    {
+                        uint8_t LitLengths[288]{};
+                        for (int i = 0; i <= 143; ++i) LitLengths[i] = 8;
+                        for (int i = 144; i <= 255; ++i) LitLengths[i] = 9;
+                        for (int i = 256; i <= 279; ++i) LitLengths[i] = 7;
+                        for (int i = 280; i <= 287; ++i) LitLengths[i] = 8;
+                        uint8_t DistLengths[32]{};
+                        std::fill(std::begin(DistLengths), std::end(DistLengths), static_cast<uint8_t>(5));
+                        if (!LitLenTable.Build(LitLengths, 288) || !DistTable.Build(DistLengths, 32)) return false;
+                    }
+                    else
+                    {
+                        uint32_t HLit = 0, HDist = 0, HCLen = 0;
+                        if (!Br.ReadBits(5, HLit) || !Br.ReadBits(5, HDist) || !Br.ReadBits(4, HCLen)) return false;
+                        const int NumLit = static_cast<int>(HLit) + 257;
+                        const int NumDist = static_cast<int>(HDist) + 1;
+                        const int NumCodeLen = static_cast<int>(HCLen) + 4;
+                        if (NumLit > 286 || NumDist > 30) return false;
+
+                        uint8_t CodeLenLengths[19]{};
+                        for (int i = 0; i < NumCodeLen; ++i)
+                        {
+                            uint32_t V = 0;
+                            if (!Br.ReadBits(3, V)) return false;
+                            CodeLenLengths[kCodeLenOrder[i]] = static_cast<uint8_t>(V);
+                        }
+                        HuffmanTable CodeLenTable;
+                        if (!CodeLenTable.Build(CodeLenLengths, 19)) return false;
+
+                        std::vector<uint8_t> AllLengths(static_cast<size_t>(NumLit + NumDist), 0);
+                        int Idx = 0;
+                        while (Idx < NumLit + NumDist)
+                        {
+                            uint16_t Sym = 0;
+                            if (!CodeLenTable.Decode(Br, Sym)) return false;
+                            if (Sym < 16)
+                            {
+                                AllLengths[static_cast<size_t>(Idx++)] = static_cast<uint8_t>(Sym);
+                            }
+                            else
+                            {
+                                uint8_t RepeatVal = 0;
+                                uint32_t Extra = 0;
+                                int RepeatCnt = 0;
+                                if (Sym == 16)
+                                {
+                                    if (Idx == 0 || !Br.ReadBits(2, Extra)) return false;
+                                    RepeatVal = AllLengths[static_cast<size_t>(Idx - 1)];
+                                    RepeatCnt = 3 + static_cast<int>(Extra);
+                                }
+                                else if (Sym == 17)
+                                {
+                                    if (!Br.ReadBits(3, Extra)) return false;
+                                    RepeatVal = 0;
+                                    RepeatCnt = 3 + static_cast<int>(Extra);
+                                }
+                                else if (Sym == 18)
+                                {
+                                    if (!Br.ReadBits(7, Extra)) return false;
+                                    RepeatVal = 0;
+                                    RepeatCnt = 11 + static_cast<int>(Extra);
+                                }
+                                else
+                                {
+                                    return false;
+                                }
+                                if (Idx + RepeatCnt > NumLit + NumDist) return false;
+                                for (int r = 0; r < RepeatCnt; ++r)
+                                {
+                                    AllLengths[static_cast<size_t>(Idx++)] = RepeatVal;
+                                }
+                            }
+                        }
+
+                        if (!LitLenTable.Build(AllLengths.data(), NumLit) ||
+                            !DistTable.Build(AllLengths.data() + NumLit, NumDist))
+                        {
+                            return false;
+                        }
+                    }
+
+                    while (true)
+                    {
+                        uint16_t Sym = 0;
+                        if (!LitLenTable.Decode(Br, Sym)) return false;
+                        if (Sym < 256)
+                        {
+                            Dst.push_back(static_cast<uint8_t>(Sym));
+                        }
+                        else if (Sym == 256)
+                        {
+                            break;
+                        }
+                        else
+                        {
+                            const int LenIdx = static_cast<int>(Sym) - 257;
+                            if (LenIdx < 0 || LenIdx >= 29) return false;
+                            uint32_t ExtraLen = 0;
+                            if (!Br.ReadBits(kLenExtra[LenIdx], ExtraLen)) return false;
+                            const size_t Length = static_cast<size_t>(kLenBase[LenIdx]) + ExtraLen;
+
+                            uint16_t DistSym = 0;
+                            if (!DistTable.Decode(Br, DistSym) || DistSym >= 30) return false;
+                            uint32_t ExtraDist = 0;
+                            if (!Br.ReadBits(kDistExtra[DistSym], ExtraDist)) return false;
+                            const size_t Distance = static_cast<size_t>(kDistBase[DistSym]) + ExtraDist;
+
+                            if (Distance == 0 || Distance > Dst.size()) return false;
+                            const size_t CopyStart = Dst.size() - Distance;
+                            for (size_t k = 0; k < Length; ++k)
+                            {
+                                Dst.push_back(Dst[CopyStart + k]);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    return false;
+                }
+            } while (!BFinal);
+
+            return true;
         }
 
         // ---------------------------------------------------------------------
@@ -105,9 +447,7 @@ namespace PrismZip::Updater
             std::variant<std::nullptr_t, bool, double, std::string, JsonArray, JsonObject> Data = nullptr;
 
             bool IsObject() const { return std::holds_alternative<JsonObject>(Data); }
-            bool IsArray() const { return std::holds_alternative<JsonArray>(Data); }
             bool IsString() const { return std::holds_alternative<std::string>(Data); }
-            bool IsNumber() const { return std::holds_alternative<double>(Data); }
 
             const JsonObject* AsObject() const { return std::get_if<JsonObject>(&Data); }
             const JsonArray* AsArray() const { return std::get_if<JsonArray>(&Data); }
@@ -200,10 +540,7 @@ namespace PrismZip::Updater
 
             static void AppendUtf8(std::string& Out, uint32_t Cp)
             {
-                if (Cp <= 0x7F)
-                {
-                    Out.push_back(static_cast<char>(Cp));
-                }
+                if (Cp <= 0x7F) Out.push_back(static_cast<char>(Cp));
                 else if (Cp <= 0x7FF)
                 {
                     Out.push_back(static_cast<char>(0xC0 | (Cp >> 6)));
@@ -320,32 +657,18 @@ namespace PrismZip::Updater
 
             bool ParseArray(JsonValue& Out, int Depth)
             {
-                ++Pos_; // '['
+                ++Pos_;
                 JsonArray Arr;
                 SkipWs();
-                if (Pos_ < S_.size() && S_[Pos_] == ']')
-                {
-                    ++Pos_;
-                    Out.Data = std::move(Arr);
-                    return true;
-                }
+                if (Pos_ < S_.size() && S_[Pos_] == ']') { ++Pos_; Out.Data = std::move(Arr); return true; }
                 while (Pos_ < S_.size())
                 {
                     JsonValue Elem;
                     if (!ParseValue(Elem, Depth)) return false;
                     Arr.push_back(std::move(Elem));
                     SkipWs();
-                    if (Pos_ < S_.size() && S_[Pos_] == ',')
-                    {
-                        ++Pos_;
-                        continue;
-                    }
-                    if (Pos_ < S_.size() && S_[Pos_] == ']')
-                    {
-                        ++Pos_;
-                        Out.Data = std::move(Arr);
-                        return true;
-                    }
+                    if (Pos_ < S_.size() && S_[Pos_] == ',') { ++Pos_; continue; }
+                    if (Pos_ < S_.size() && S_[Pos_] == ']') { ++Pos_; Out.Data = std::move(Arr); return true; }
                     return false;
                 }
                 return false;
@@ -353,15 +676,10 @@ namespace PrismZip::Updater
 
             bool ParseObject(JsonValue& Out, int Depth)
             {
-                ++Pos_; // '{'
+                ++Pos_;
                 JsonObject Obj;
                 SkipWs();
-                if (Pos_ < S_.size() && S_[Pos_] == '}')
-                {
-                    ++Pos_;
-                    Out.Data = std::move(Obj);
-                    return true;
-                }
+                if (Pos_ < S_.size() && S_[Pos_] == '}') { ++Pos_; Out.Data = std::move(Obj); return true; }
                 while (Pos_ < S_.size())
                 {
                     SkipWs();
@@ -374,17 +692,8 @@ namespace PrismZip::Updater
                     if (!ParseValue(Val, Depth)) return false;
                     Obj.emplace(std::move(Key), std::move(Val));
                     SkipWs();
-                    if (Pos_ < S_.size() && S_[Pos_] == ',')
-                    {
-                        ++Pos_;
-                        continue;
-                    }
-                    if (Pos_ < S_.size() && S_[Pos_] == '}')
-                    {
-                        ++Pos_;
-                        Out.Data = std::move(Obj);
-                        return true;
-                    }
+                    if (Pos_ < S_.size() && S_[Pos_] == ',') { ++Pos_; continue; }
+                    if (Pos_ < S_.size() && S_[Pos_] == '}') { ++Pos_; Out.Data = std::move(Obj); return true; }
                     return false;
                 }
                 return false;
@@ -392,7 +701,7 @@ namespace PrismZip::Updater
         };
 
         // ---------------------------------------------------------------------
-        // WinHTTP HTTPS Client Helpers
+        // WinHTTP HTTPS Client (with HTTP Range support)
         // ---------------------------------------------------------------------
 
         struct WinHttpHandle
@@ -410,6 +719,7 @@ namespace PrismZip::Updater
         bool HttpDownload(
             const std::wstring& Url,
             const wchar_t* AcceptHeader,
+            std::optional<std::pair<uint64_t, uint64_t>> ByteRange,
             std::atomic<bool>* CancelFlag,
             const std::function<bool(const char* Data, size_t Len, uint64_t TotalReceived, uint64_t ContentLen)>& Sink,
             DWORD& OutStatusCode,
@@ -432,7 +742,7 @@ namespace PrismZip::Updater
                 return false;
             }
 
-            std::wstring UserAgent = std::wstring(L"PrismZip/") + kCurrentVersion;
+            const std::wstring UserAgent = std::wstring(L"PrismZip/") + kCurrentVersion;
             WinHttpHandle Session(::WinHttpOpen(
                 UserAgent.c_str(),
                 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -457,8 +767,11 @@ namespace PrismZip::Updater
             ::WinHttpSetTimeouts(Session, 10000, 10000, 15000, 30000);
             DWORD RedirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
             ::WinHttpSetOption(Session, WINHTTP_OPTION_REDIRECT_POLICY, &RedirectPolicy, sizeof(RedirectPolicy));
-            DWORD Decomp = WINHTTP_DECOMPRESSION_FLAG_ALL;
-            ::WinHttpSetOption(Session, WINHTTP_OPTION_DECOMPRESSION, &Decomp, sizeof(Decomp));
+            if (!ByteRange.has_value())
+            {
+                DWORD Decomp = WINHTTP_DECOMPRESSION_FLAG_ALL;
+                ::WinHttpSetOption(Session, WINHTTP_OPTION_DECOMPRESSION, &Decomp, sizeof(Decomp));
+            }
 
             WinHttpHandle Connect(::WinHttpConnect(Session, HostBuf, Uc.nPort, 0));
             if (!Connect)
@@ -482,6 +795,15 @@ namespace PrismZip::Updater
                 std::wstring Header = std::wstring(L"Accept: ") + AcceptHeader + L"\r\n";
                 ::WinHttpAddRequestHeaders(
                     Request, Header.c_str(), static_cast<DWORD>(Header.size()),
+                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
+            }
+            if (ByteRange.has_value())
+            {
+                std::wstring RangeHdr = L"Range: bytes=" +
+                    std::to_wstring(ByteRange->first) + L"-" +
+                    std::to_wstring(ByteRange->second) + L"\r\n";
+                ::WinHttpAddRequestHeaders(
+                    Request, RangeHdr.c_str(), static_cast<DWORD>(RangeHdr.size()),
                     WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
             }
 
@@ -537,10 +859,7 @@ namespace PrismZip::Updater
                     OutError = std::wstring(lgx::Loc(L"Connection interrupted while downloading.", L"下载过程中网络连接中断。"));
                     return false;
                 }
-                if (Available == 0)
-                {
-                    break;
-                }
+                if (Available == 0) break;
 
                 const DWORD ToRead = std::min<DWORD>(Available, static_cast<DWORD>(Buffer.size()));
                 DWORD ReadBytes = 0;
@@ -549,14 +868,12 @@ namespace PrismZip::Updater
                     OutError = std::wstring(lgx::Loc(L"Failed reading download stream.", L"读取下载数据失败。"));
                     return false;
                 }
-                if (ReadBytes == 0)
-                {
-                    break;
-                }
+                if (ReadBytes == 0) break;
+
                 TotalReceived += ReadBytes;
                 if (!Sink(Buffer.data(), ReadBytes, TotalReceived, ContentLen))
                 {
-                    OutError = std::wstring(lgx::Loc(L"Failed to write downloaded data.", L"写入下载文件失败。"));
+                    OutError = std::wstring(lgx::Loc(L"Failed to write downloaded data.", L"写入下载数据失败。"));
                     return false;
                 }
             }
@@ -572,7 +889,7 @@ namespace PrismZip::Updater
         {
             OutBody.clear();
             return HttpDownload(
-                Url, AcceptHeader, nullptr,
+                Url, AcceptHeader, std::nullopt, nullptr,
                 [&](const char* Data, size_t Len, uint64_t Total, uint64_t) -> bool
                 {
                     if (Total > 4 * 1024 * 1024) return false;
@@ -583,120 +900,148 @@ namespace PrismZip::Updater
                 OutError);
         }
 
+        bool HttpGetRangeBytes(
+            const std::wstring& Url,
+            uint64_t StartByte,
+            uint64_t EndByte,
+            std::atomic<bool>* CancelFlag,
+            const std::function<void(uint64_t Received)>& OnChunk,
+            std::vector<uint8_t>& OutBytes,
+            std::wstring& OutError)
+        {
+            OutBytes.clear();
+            if (EndByte < StartByte) return false;
+            const uint64_t Expected = EndByte - StartByte + 1;
+            if (Expected > 64ULL * 1024 * 1024) return false;
+            OutBytes.reserve(static_cast<size_t>(Expected));
+
+            DWORD Status = 0;
+            const bool Ok = HttpDownload(
+                Url,
+                L"application/octet-stream",
+                std::make_pair(StartByte, EndByte),
+                CancelFlag,
+                [&](const char* Data, size_t Len, uint64_t Total, uint64_t) -> bool
+                {
+                    if (Total > Expected + 4096) return false;
+                    OutBytes.insert(OutBytes.end(),
+                        reinterpret_cast<const uint8_t*>(Data),
+                        reinterpret_cast<const uint8_t*>(Data) + Len);
+                    if (OnChunk) OnChunk(Total);
+                    return true;
+                },
+                Status,
+                OutError);
+
+            return Ok && (Status == 206 || (Status == 200 && StartByte == 0 && OutBytes.size() == Expected));
+        }
+
         // ---------------------------------------------------------------------
-        // Single-File CAB Extractor (for LZX-compressed delta assets)
+        // Remote ZIP Central Directory Parser (via HTTP Range)
         // ---------------------------------------------------------------------
 
-        struct CabSingleCtx
+        bool FetchRemoteZipDirectory(
+            const std::wstring& ZipUrl,
+            uint64_t ZipTotalSize,
+            std::vector<DeltaFileEntry>& OutEntries)
         {
-            std::wstring TargetFilePath;
-            bool Extracted = false;
-        };
+            OutEntries.clear();
+            if (ZipTotalSize < 22) return false;
 
-        struct FdiFileWrap
-        {
-            HANDLE Handle = INVALID_HANDLE_VALUE;
-        };
-
-        FNALLOC(UpdFdiAlloc) { return std::malloc(cb); }
-        FNFREE(UpdFdiFree) { std::free(pv); }
-
-        FNOPEN(UpdFdiOpen)
-        {
-            (void)oflag;
-            (void)pmode;
-            std::wstring Path = Utf8ToWide(pszFile ? pszFile : "");
-            HANDLE H = ::CreateFileW(
-                Path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (H == INVALID_HANDLE_VALUE) return -1;
-            return reinterpret_cast<INT_PTR>(new FdiFileWrap{ H });
-        }
-
-        FNREAD(UpdFdiRead)
-        {
-            auto* W = reinterpret_cast<FdiFileWrap*>(hf);
-            DWORD ReadBytes = 0;
-            if (!W || !::ReadFile(W->Handle, pv, cb, &ReadBytes, nullptr)) return static_cast<UINT>(-1);
-            return static_cast<UINT>(ReadBytes);
-        }
-
-        FNWRITE(UpdFdiWrite)
-        {
-            auto* W = reinterpret_cast<FdiFileWrap*>(hf);
-            DWORD Written = 0;
-            if (!W || !::WriteFile(W->Handle, pv, cb, &Written, nullptr)) return static_cast<UINT>(-1);
-            return static_cast<UINT>(Written);
-        }
-
-        FNCLOSE(UpdFdiClose)
-        {
-            auto* W = reinterpret_cast<FdiFileWrap*>(hf);
-            if (!W) return -1;
-            if (W->Handle != INVALID_HANDLE_VALUE) ::CloseHandle(W->Handle);
-            delete W;
-            return 0;
-        }
-
-        FNSEEK(UpdFdiSeek)
-        {
-            auto* W = reinterpret_cast<FdiFileWrap*>(hf);
-            if (!W) return -1;
-            DWORD Method = FILE_BEGIN;
-            if (seektype == SEEK_CUR) Method = FILE_CURRENT;
-            else if (seektype == SEEK_END) Method = FILE_END;
-            LARGE_INTEGER Dist{}, NewPos{};
-            Dist.QuadPart = dist;
-            if (!::SetFilePointerEx(W->Handle, Dist, &NewPos, Method)) return -1;
-            return static_cast<long>(NewPos.QuadPart);
-        }
-
-        FNFDINOTIFY(UpdFdiNotify)
-        {
-            auto* Ctx = static_cast<CabSingleCtx*>(pfdin->pv);
-            if (fdint == fdintCOPY_FILE)
+            const uint64_t TailLen = std::min<uint64_t>(65536, ZipTotalSize);
+            const uint64_t TailStart = ZipTotalSize - TailLen;
+            std::vector<uint8_t> Tail;
+            std::wstring Err;
+            if (!HttpGetRangeBytes(ZipUrl, TailStart, ZipTotalSize - 1, nullptr, nullptr, Tail, Err))
             {
-                if (Ctx->Extracted) return 0;
-                std::error_code Ec;
-                fs::create_directories(fs::path(Ctx->TargetFilePath).parent_path(), Ec);
-                HANDLE H = ::CreateFileW(
-                    Ctx->TargetFilePath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (H == INVALID_HANDLE_VALUE) return -1;
-                return reinterpret_cast<INT_PTR>(new FdiFileWrap{ H });
+                return false;
             }
-            if (fdint == fdintCLOSE_FILE_INFO)
+            if (Tail.size() < 22) return false;
+
+            // Locate End of Central Directory (PK\x05\x06)
+            size_t EocdPos = static_cast<size_t>(-1);
+            for (size_t i = Tail.size() - 22; ; --i)
             {
-                UpdFdiClose(pfdin->hf);
-                Ctx->Extracted = true;
-                return TRUE;
+                if (ReadLE32(Tail.data() + i) == 0x06054B50u)
+                {
+                    const uint16_t CommentLen = ReadLE16(Tail.data() + i + 20);
+                    if (i + 22 + CommentLen == Tail.size())
+                    {
+                        EocdPos = i;
+                        break;
+                    }
+                }
+                if (i == 0) break;
             }
-            return 0;
-        }
+            if (EocdPos == static_cast<size_t>(-1)) return false;
 
-        bool ExtractSingleFileCab(const std::wstring& CabFilePath, const std::wstring& TargetFilePath)
-        {
-            ERF Erf{};
-            HFDI Hfdi = ::FDICreate(
-                UpdFdiAlloc, UpdFdiFree, UpdFdiOpen, UpdFdiRead, UpdFdiWrite, UpdFdiClose, UpdFdiSeek,
-                cpuUNKNOWN, &Erf);
-            if (!Hfdi) return false;
+            const uint32_t CdSize = ReadLE32(Tail.data() + EocdPos + 12);
+            const uint32_t CdOffset = ReadLE32(Tail.data() + EocdPos + 16);
+            if (CdSize == 0 || static_cast<uint64_t>(CdOffset) + CdSize > ZipTotalSize)
+            {
+                return false;
+            }
 
-            fs::path P(CabFilePath);
-            std::string DirUtf8 = WideToUtf8(P.parent_path().wstring() + L"\\");
-            std::string NameUtf8 = WideToUtf8(P.filename().wstring());
-            CabSingleCtx Ctx{ TargetFilePath, false };
+            std::vector<uint8_t> CdBuf;
+            const uint8_t* CdPtr = nullptr;
+            if (CdOffset >= TailStart && (static_cast<uint64_t>(CdOffset) - TailStart + CdSize) <= Tail.size())
+            {
+                CdPtr = Tail.data() + (CdOffset - TailStart);
+            }
+            else
+            {
+                if (!HttpGetRangeBytes(ZipUrl, CdOffset, static_cast<uint64_t>(CdOffset) + CdSize - 1,
+                        nullptr, nullptr, CdBuf, Err) || CdBuf.size() < CdSize)
+                {
+                    return false;
+                }
+                CdPtr = CdBuf.data();
+            }
 
-            const BOOL Ok = ::FDICopy(
-                Hfdi,
-                NameUtf8.data(),
-                DirUtf8.data(),
-                0,
-                UpdFdiNotify,
-                nullptr,
-                &Ctx);
-            ::FDIDestroy(Hfdi);
-            return Ok && Ctx.Extracted;
+            size_t Pos = 0;
+            while (Pos + 46 <= CdSize)
+            {
+                if (ReadLE32(CdPtr + Pos) != 0x02014B50u) break;
+                const uint16_t Method = ReadLE16(CdPtr + Pos + 10);
+                const uint32_t Crc = ReadLE32(CdPtr + Pos + 16);
+                const uint32_t CompSize = ReadLE32(CdPtr + Pos + 20);
+                const uint32_t UncompSize = ReadLE32(CdPtr + Pos + 24);
+                const uint16_t NameLen = ReadLE16(CdPtr + Pos + 28);
+                const uint16_t ExtraLen = ReadLE16(CdPtr + Pos + 30);
+                const uint16_t CommentLen = ReadLE16(CdPtr + Pos + 32);
+                const uint32_t LocalOff = ReadLE32(CdPtr + Pos + 42);
+
+                if (Pos + 46 + NameLen + ExtraLen + CommentLen > CdSize) break;
+                std::string_view NameUtf8(reinterpret_cast<const char*>(CdPtr + Pos + 46), NameLen);
+                Pos += 46 + NameLen + ExtraLen + CommentLen;
+
+                if (NameUtf8.empty() || NameUtf8.back() == '/' || NameUtf8.back() == '\\')
+                {
+                    continue; // directory entry
+                }
+                if (Method != 0 && Method != 8)
+                {
+                    return false; // unsupported method -> fall back to full installer
+                }
+
+                std::wstring Rel = Utf8ToWide(NameUtf8);
+                std::replace(Rel.begin(), Rel.end(), L'/', L'\\');
+                while (!Rel.empty() && Rel.front() == L'\\') Rel.erase(Rel.begin());
+                if (Rel.empty() || Rel.find(L"..") != std::wstring::npos) continue;
+
+                DeltaFileEntry E;
+                E.RelativePath = std::move(Rel);
+                E.CompressionMethod = Method;
+                E.Crc32 = Crc;
+                E.CompressedSize = CompSize;
+                E.UncompressedSize = UncompSize;
+                E.LocalHeaderOffset = LocalOff;
+                E.NameLength = NameLen;
+                E.DownloadSize = CompSize;
+                OutEntries.push_back(std::move(E));
+            }
+
+            return !OutEntries.empty();
         }
 
         std::wstring GetLocalAppDataPrismZipDir()
@@ -834,60 +1179,28 @@ namespace PrismZip::Updater
         return false;
     }
 
-    std::wstring ComputeFileSha256Hex(const std::wstring& FilePath)
+    bool ComputeFileCrc32AndSize(const std::wstring& FilePath, uint32_t& OutCrc32, uint64_t& OutSize)
     {
+        OutCrc32 = 0;
+        OutSize = 0;
         HANDLE File = ::CreateFileW(
             FilePath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
             nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-        if (File == INVALID_HANDLE_VALUE)
+        if (File == INVALID_HANDLE_VALUE) return false;
+
+        std::vector<uint8_t> Buf(65536);
+        DWORD ReadBytes = 0;
+        uint32_t Crc = 0;
+        uint64_t Total = 0;
+        while (::ReadFile(File, Buf.data(), static_cast<DWORD>(Buf.size()), &ReadBytes, nullptr) && ReadBytes > 0)
         {
-            return {};
+            Crc = UpdateCrc32(Crc, Buf.data(), ReadBytes);
+            Total += ReadBytes;
         }
-
-        BCRYPT_ALG_HANDLE Alg = nullptr;
-        BCRYPT_HASH_HANDLE Hash = nullptr;
-        std::wstring Hex;
-
-        if (::BCryptOpenAlgorithmProvider(&Alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0)
-        {
-            DWORD HashObjLen = 0, HashLen = 0, ResLen = 0;
-            if (::BCryptGetProperty(Alg, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&HashObjLen), sizeof(HashObjLen), &ResLen, 0) == 0 &&
-                ::BCryptGetProperty(Alg, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&HashLen), sizeof(HashLen), &ResLen, 0) == 0 &&
-                HashLen == 32)
-            {
-                std::vector<UCHAR> HashObj(HashObjLen);
-                if (::BCryptCreateHash(Alg, &Hash, HashObj.data(), HashObjLen, nullptr, 0, 0) == 0)
-                {
-                    std::vector<UCHAR> Buf(65536);
-                    DWORD ReadBytes = 0;
-                    bool ReadOk = true;
-                    while (::ReadFile(File, Buf.data(), static_cast<DWORD>(Buf.size()), &ReadBytes, nullptr) && ReadBytes > 0)
-                    {
-                        if (::BCryptHashData(Hash, Buf.data(), ReadBytes, 0) != 0)
-                        {
-                            ReadOk = false;
-                            break;
-                        }
-                    }
-                    UCHAR Digest[32]{};
-                    if (ReadOk && ::BCryptFinishHash(Hash, Digest, sizeof(Digest), 0) == 0)
-                    {
-                        static constexpr wchar_t kHex[] = L"0123456789abcdef";
-                        Hex.reserve(64);
-                        for (UCHAR B : Digest)
-                        {
-                            Hex.push_back(kHex[B >> 4]);
-                            Hex.push_back(kHex[B & 0x0F]);
-                        }
-                    }
-                    ::BCryptDestroyHash(Hash);
-                }
-            }
-            ::BCryptCloseAlgorithmProvider(Alg, 0);
-        }
-
         ::CloseHandle(File);
-        return Hex;
+        OutCrc32 = Crc;
+        OutSize = Total;
+        return true;
     }
 
     std::wstring GetCurrentAppDirectory()
@@ -916,7 +1229,6 @@ namespace PrismZip::Updater
         {
             if (StatusCode == 404)
             {
-                // No GitHub Releases published yet -> treat cleanly as up-to-date.
                 Plan.Status = CheckStatus::UpToDate;
                 Plan.LatestVersion = kCurrentVersion;
                 return Plan;
@@ -953,8 +1265,7 @@ namespace PrismZip::Updater
 
         Plan.Status = CheckStatus::UpdateAvailable;
 
-        // Inspect GitHub Release assets for update-manifest.json (incremental) and Setup .exe (fallback)
-        std::wstring ManifestUrl;
+        // Locate Portable ZIP (for zero-clutter HTTP Range delta updates) & Setup EXE (fallback)
         if (const JsonValue* AssetsVal = Root.Get("assets"))
         {
             if (const auto* Assets = AssetsVal->AsArray())
@@ -964,9 +1275,10 @@ namespace PrismZip::Updater
                     const std::wstring Name = ToLowerW(Asset.GetWide("name"));
                     const std::wstring Url = Asset.GetWide("browser_download_url");
                     const uint64_t Size = Asset.GetUInt64("size");
-                    if (Name == L"update-manifest.json")
+                    if (Name.ends_with(L".zip") && Name.find(L"prismzip") != std::wstring::npos)
                     {
-                        ManifestUrl = Url;
+                        Plan.PortableZipUrl = Url;
+                        Plan.PortableZipSize = Size;
                     }
                     else if (Name.find(L"setup") != std::wstring::npos && Name.ends_with(L".exe"))
                     {
@@ -977,71 +1289,35 @@ namespace PrismZip::Updater
             }
         }
 
-        // Try downloading incremental delta manifest
-        if (!ManifestUrl.empty())
+        // Read remote ZIP Central Directory via HTTP Range (only ~64 KB) and diff against local files
+        if (!Plan.PortableZipUrl.empty() && Plan.PortableZipSize >= 22)
         {
-            std::string ManifestText;
-            DWORD MStatus = 0;
-            std::wstring MErr;
-            if (HttpGetText(ManifestUrl, L"application/json", ManifestText, MStatus, MErr))
+            std::vector<DeltaFileEntry> RemoteEntries;
+            if (FetchRemoteZipDirectory(Plan.PortableZipUrl, Plan.PortableZipSize, RemoteEntries))
             {
-                JsonValue Manifest;
-                JsonParser MParser(ManifestText);
-                if (MParser.Parse(Manifest) && Manifest.IsObject())
+                Plan.TotalManifestFiles = static_cast<uint32_t>(RemoteEntries.size());
+                uint64_t DeltaSum = 0;
+                std::vector<DeltaFileEntry> Diff;
+
+                for (auto& Entry : RemoteEntries)
                 {
-                    const std::wstring MNotes = Manifest.GetWide("notes");
-                    if (Plan.ReleaseNotes.empty() && !MNotes.empty()) Plan.ReleaseNotes = MNotes;
-                    const std::wstring MInstUrl = Manifest.GetWide("installer_url");
-                    if (!MInstUrl.empty()) Plan.InstallerUrl = MInstUrl;
-                    Plan.InstallerSha256 = ToLowerW(Manifest.GetWide("installer_sha256"));
-                    const uint64_t MInstSize = Manifest.GetUInt64("installer_size");
-                    if (MInstSize > 0) Plan.InstallerSize = MInstSize;
-
-                    if (const JsonValue* FilesVal = Manifest.Get("files"))
+                    const std::wstring LocalPath = (fs::path(AppDir) / Entry.RelativePath).wstring();
+                    uint32_t LocalCrc = 0;
+                    uint64_t LocalSize = 0;
+                    const bool Exists = ComputeFileCrc32AndSize(LocalPath, LocalCrc, LocalSize);
+                    if (!Exists || LocalSize != Entry.UncompressedSize || LocalCrc != Entry.Crc32)
                     {
-                        if (const auto* Files = FilesVal->AsArray(); Files && !Files->empty())
-                        {
-                            Plan.TotalManifestFiles = static_cast<uint32_t>(Files->size());
-                            uint64_t FullSum = 0;
-                            uint64_t DeltaSum = 0;
-                            std::vector<DeltaFileEntry> Diff;
-
-                            for (const auto& F : *Files)
-                            {
-                                DeltaFileEntry Entry;
-                                Entry.RelativePath = F.GetWide("path");
-                                std::replace(Entry.RelativePath.begin(), Entry.RelativePath.end(), L'/', L'\\');
-                                Entry.Sha256 = ToLowerW(F.GetWide("sha256"));
-                                Entry.DownloadUrl = F.GetWide("url");
-                                Entry.Format = ToLowerW(F.GetWide("format", L"raw"));
-                                Entry.FileSize = F.GetUInt64("size");
-                                Entry.DownloadSize = F.GetUInt64("download_size", Entry.FileSize);
-
-                                if (Entry.RelativePath.empty() || Entry.DownloadUrl.empty() ||
-                                    Entry.RelativePath.find(L"..") != std::wstring::npos)
-                                {
-                                    continue;
-                                }
-
-                                FullSum += Entry.DownloadSize;
-                                const std::wstring LocalPath = (fs::path(AppDir) / Entry.RelativePath).wstring();
-                                const std::wstring LocalHash = ComputeFileSha256Hex(LocalPath);
-                                if (LocalHash.empty() || LocalHash != Entry.Sha256)
-                                {
-                                    DeltaSum += Entry.DownloadSize;
-                                    Diff.push_back(std::move(Entry));
-                                }
-                            }
-
-                            if (!Diff.empty())
-                            {
-                                Plan.IsIncremental = true;
-                                Plan.DeltaFiles = std::move(Diff);
-                                Plan.DeltaDownloadBytes = DeltaSum;
-                                Plan.FullPackageBytes = (Plan.InstallerSize > 0) ? Plan.InstallerSize : FullSum;
-                            }
-                        }
+                        DeltaSum += Entry.CompressedSize;
+                        Diff.push_back(std::move(Entry));
                     }
+                }
+
+                if (!Diff.empty())
+                {
+                    Plan.IsIncremental = true;
+                    Plan.DeltaFiles = std::move(Diff);
+                    Plan.DeltaDownloadBytes = DeltaSum;
+                    Plan.FullPackageBytes = (Plan.InstallerSize > 0) ? Plan.InstallerSize : Plan.PortableZipSize;
                 }
             }
         }
@@ -1066,7 +1342,7 @@ namespace PrismZip::Updater
         const DWORD CurrentPid = ::GetCurrentProcessId();
         const std::wstring ScriptPath = StageRoot + L"\\apply_update.ps1";
 
-        if (Plan.IsIncremental && !Plan.DeltaFiles.empty())
+        if (Plan.IsIncremental && !Plan.DeltaFiles.empty() && !Plan.PortableZipUrl.empty())
         {
             const uint64_t TotalBytes = std::max<uint64_t>(1, Plan.DeltaDownloadBytes);
             uint64_t CompletedBytes = 0;
@@ -1086,73 +1362,112 @@ namespace PrismZip::Updater
                     static_cast<float>(CompletedBytes) / static_cast<float>(TotalBytes) * 0.92f,
                     IndexPrefix + std::wstring(lgx::Loc(L"Downloading ", L"正在增量下载 ")) + Entry.RelativePath);
 
-                const bool IsCab = (Entry.Format == L"cab");
+                // Fetch Local File Header + compressed payload in one HTTP Range request
+                const uint64_t Headroom = 30ULL + Entry.NameLength + 256ULL;
+                const uint64_t RangeStart = Entry.LocalHeaderOffset;
+                const uint64_t RangeEnd = std::min<uint64_t>(
+                    Plan.PortableZipSize - 1,
+                    RangeStart + Headroom + Entry.CompressedSize - 1);
+
+                std::vector<uint8_t> Chunk;
+                if (!HttpGetRangeBytes(
+                        Plan.PortableZipUrl,
+                        RangeStart,
+                        RangeEnd,
+                        &CancelFlag,
+                        [&](uint64_t Received)
+                        {
+                            const uint64_t Overall = std::min<uint64_t>(TotalBytes, CompletedBytes + Received);
+                            OnProgress(
+                                static_cast<float>(Overall) / static_cast<float>(TotalBytes) * 0.92f,
+                                IndexPrefix + std::wstring(lgx::Loc(L"Downloading ", L"正在增量下载 ")) + Entry.RelativePath);
+                        },
+                        Chunk,
+                        OutError))
+                {
+                    return false;
+                }
+
+                if (Chunk.size() < 30 || ReadLE32(Chunk.data()) != 0x04034B50u)
+                {
+                    OutError = std::wstring(lgx::Loc(L"Invalid ZIP entry header: ", L"无效的增量数据头：")) + Entry.RelativePath;
+                    return false;
+                }
+
+                const uint16_t LocalNameLen = ReadLE16(Chunk.data() + 26);
+                const uint16_t LocalExtraLen = ReadLE16(Chunk.data() + 28);
+                const size_t DataOffset = 30u + LocalNameLen + LocalExtraLen;
+                const size_t NeededSize = DataOffset + Entry.CompressedSize;
+
+                // If local extra field exceeded our 256-byte headroom, fetch the exact remainder
+                if (Chunk.size() < NeededSize)
+                {
+                    const uint64_t RemStart = RangeStart + Chunk.size();
+                    const uint64_t RemEnd = RangeStart + NeededSize - 1;
+                    std::vector<uint8_t> Rem;
+                    if (!HttpGetRangeBytes(Plan.PortableZipUrl, RemStart, RemEnd, &CancelFlag, nullptr, Rem, OutError))
+                    {
+                        return false;
+                    }
+                    Chunk.insert(Chunk.end(), Rem.begin(), Rem.end());
+                }
+                if (Chunk.size() < NeededSize)
+                {
+                    OutError = std::wstring(lgx::Loc(L"Incomplete ZIP entry data: ", L"增量数据下载不完整：")) + Entry.RelativePath;
+                    return false;
+                }
+
+                std::vector<uint8_t> Unpacked;
+                if (Entry.CompressionMethod == 0)
+                {
+                    Unpacked.assign(Chunk.begin() + DataOffset, Chunk.begin() + NeededSize);
+                }
+                else if (Entry.CompressionMethod == 8)
+                {
+                    if (!InflateRaw(Chunk.data() + DataOffset, Entry.CompressedSize, Unpacked, Entry.UncompressedSize))
+                    {
+                        OutError = std::wstring(lgx::Loc(L"Failed to decompress: ", L"解压增量文件失败：")) + Entry.RelativePath;
+                        return false;
+                    }
+                }
+                else
+                {
+                    OutError = std::wstring(lgx::Loc(L"Unsupported compression method.", L"不支持的压缩算法。"));
+                    return false;
+                }
+
+                const uint32_t ActualCrc = UpdateCrc32(0, Unpacked.data(), Unpacked.size());
+                if (Unpacked.size() != Entry.UncompressedSize || ActualCrc != Entry.Crc32)
+                {
+                    OutError = std::wstring(lgx::Loc(L"CRC-32 verification failed: ", L"CRC-32 完整性校验失败：")) + Entry.RelativePath;
+                    return false;
+                }
+
                 const fs::path StagedTarget = fs::path(FilesStageDir) / Entry.RelativePath;
                 fs::create_directories(StagedTarget.parent_path(), Ec);
-                const std::wstring DownloadDest = IsCab
-                    ? (StageRoot + L"\\dl_" + std::to_wstring(i) + L".cab")
-                    : StagedTarget.wstring();
-
-                std::ofstream OutFile(DownloadDest, std::ios::binary | std::ios::trunc);
+                std::ofstream OutFile(StagedTarget, std::ios::binary | std::ios::trunc);
                 if (!OutFile)
                 {
-                    OutError = std::wstring(lgx::Loc(L"Cannot create staging file: ", L"无法创建临时文件：")) + Entry.RelativePath;
+                    OutError = std::wstring(lgx::Loc(L"Cannot write staged file: ", L"无法写入临时文件：")) + Entry.RelativePath;
                     return false;
                 }
-
-                DWORD StatusCode = 0;
-                const bool Ok = HttpDownload(
-                    Entry.DownloadUrl,
-                    L"application/octet-stream",
-                    &CancelFlag,
-                    [&](const char* Data, size_t Len, uint64_t FileReceived, uint64_t) -> bool
-                    {
-                        OutFile.write(Data, static_cast<std::streamsize>(Len));
-                        if (!OutFile.good()) return false;
-                        const uint64_t Overall = std::min<uint64_t>(TotalBytes, CompletedBytes + FileReceived);
-                        OnProgress(
-                            static_cast<float>(Overall) / static_cast<float>(TotalBytes) * 0.92f,
-                            IndexPrefix + std::wstring(lgx::Loc(L"Downloading ", L"正在增量下载 ")) + Entry.RelativePath);
-                        return true;
-                    },
-                    StatusCode,
-                    OutError);
+                if (!Unpacked.empty())
+                {
+                    OutFile.write(reinterpret_cast<const char*>(Unpacked.data()),
+                        static_cast<std::streamsize>(Unpacked.size()));
+                }
                 OutFile.close();
-
-                if (!Ok)
+                if (!OutFile)
                 {
+                    OutError = std::wstring(lgx::Loc(L"Failed saving staged file: ", L"保存临时文件失败：")) + Entry.RelativePath;
                     return false;
                 }
 
-                if (IsCab)
-                {
-                    OnProgress(
-                        static_cast<float>(CompletedBytes + Entry.DownloadSize) / static_cast<float>(TotalBytes) * 0.92f,
-                        IndexPrefix + std::wstring(lgx::Loc(L"Decompressing ", L"正在解压 ")) + Entry.RelativePath);
-                    if (!ExtractSingleFileCab(DownloadDest, StagedTarget.wstring()))
-                    {
-                        OutError = std::wstring(lgx::Loc(L"Failed to decompress delta file: ", L"增量文件解压失败：")) + Entry.RelativePath;
-                        return false;
-                    }
-                    fs::remove(fs::path(DownloadDest), Ec);
-                }
-
-                if (!Entry.Sha256.empty())
-                {
-                    const std::wstring ActualHash = ComputeFileSha256Hex(StagedTarget.wstring());
-                    if (ActualHash != Entry.Sha256)
-                    {
-                        OutError = std::wstring(lgx::Loc(L"SHA-256 verification failed: ", L"SHA-256 校验失败：")) + Entry.RelativePath;
-                        return false;
-                    }
-                }
-
-                CompletedBytes += Entry.DownloadSize;
+                CompletedBytes += Entry.CompressedSize;
             }
 
             OnProgress(0.97f, std::wstring(lgx::Loc(L"Preparing atomic file swap...", L"校验通过，准备应用增量更新...")));
 
-            // Write atomic PowerShell swap script (handles locked DLLs via in-place rename + rollback on failure)
             std::wstring Ps;
             Ps += L"$ErrorActionPreference = 'Stop'\r\n";
             Ps += L"$parentPid = " + std::to_wstring(CurrentPid) + L"\r\n";
@@ -1173,6 +1488,7 @@ namespace PrismZip::Updater
             Ps += L"        if (Test-Path $dst) {\r\n";
             Ps += L"            $bak = $dst + '.upd_bak'\r\n";
             Ps += L"            Remove-Item -LiteralPath $bak -Force -ErrorAction SilentlyContinue\r\n";
+            Ps += L"            if (Test-Path $bak) { $bak = $dst + '.upd_bak_' + [DateTime]::UtcNow.Ticks }\r\n";
             Ps += L"            Move-Item -LiteralPath $dst -Destination $bak -Force\r\n";
             Ps += L"            $backups += ,@($dst, $bak)\r\n";
             Ps += L"        }\r\n";
@@ -1229,6 +1545,7 @@ namespace PrismZip::Updater
         const bool Ok = HttpDownload(
             Plan.InstallerUrl,
             L"application/octet-stream",
+            std::nullopt,
             &CancelFlag,
             [&](const char* Data, size_t Len, uint64_t Received, uint64_t ContentLen) -> bool
             {
@@ -1243,18 +1560,7 @@ namespace PrismZip::Updater
             StatusCode,
             OutError);
         InstFile.close();
-
         if (!Ok) return false;
-
-        if (!Plan.InstallerSha256.empty())
-        {
-            const std::wstring Actual = ComputeFileSha256Hex(InstallerPath);
-            if (Actual != Plan.InstallerSha256)
-            {
-                OutError = std::wstring(lgx::Loc(L"Installer SHA-256 verification failed.", L"安装包 SHA-256 校验失败。"));
-                return false;
-            }
-        }
 
         std::wstring Ps;
         Ps += L"$parentPid = " + std::to_wstring(CurrentPid) + L"\r\n";
@@ -1265,7 +1571,7 @@ namespace PrismZip::Updater
         Ps += L"    if (-not (Get-Process -Id $parentPid -ErrorAction SilentlyContinue)) { break }\r\n";
         Ps += L"    Start-Sleep -Milliseconds 250\r\n";
         Ps += L"}\r\n";
-        Ps += L"Start-Process -FilePath $setup -ArgumentList '--silent', '--no-desktop', '--no-assoc', \"--dir=$appDir\" -Wait\r\n";
+        Ps += L"Start-Process -FilePath $setup -ArgumentList '--silent', '--no-desktop', '--no-context-menu', '--no-assoc', \"--dir=$appDir\" -Wait\r\n";
         Ps += L"$exe = Join-Path $appDir 'PrismZip.exe'\r\n";
         Ps += L"if (Test-Path $exe) { Start-Process -FilePath $exe -WorkingDirectory $appDir }\r\n";
         Ps += L"Remove-Item -Path $stageRoot -Recurse -Force -ErrorAction SilentlyContinue\r\n";

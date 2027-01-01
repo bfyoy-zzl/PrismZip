@@ -155,13 +155,19 @@ public:
     StackPanel& Orientation(Orient value) { orientation_ = value; Relayout(); return *this; }
     Orient Orientation() const noexcept { return orientation_; }
     StackPanel& Spacing(float value) { spacing_ = value; Relayout(); return *this; }
-    StackPanel& Padding(float uniform) { return Padding(uniform, uniform); }
+    StackPanel& Padding(float uniform) { return Padding(uniform, uniform, uniform, uniform); }
     StackPanel& Padding(float horizontal, float vertical) {
-        padding_h_ = horizontal;
-        padding_v_ = vertical;
+        return Padding(horizontal, vertical, horizontal, vertical);
+    }
+    StackPanel& Padding(float left, float top, float right, float bottom) {
+        padding_l_ = left;
+        padding_t_ = top;
+        padding_r_ = right;
+        padding_b_ = bottom;
         Relayout();
         return *this;
     }
+    StackPanel& Padding(Thickness t) { return Padding(t.left, t.top, t.right, t.bottom); }
     StackPanel& AlignCross(CrossAlign value) { cross_align_ = value; Relayout(); return *this; }
     StackPanel& AlignMain(MainAlign value) { main_align_ = value; Relayout(); return *this; }
     StackPanel& Comfortable();
@@ -175,8 +181,10 @@ protected:
     CrossAlign cross_align_ = CrossAlign::Stretch;
     MainAlign main_align_ = MainAlign::Start;
     float spacing_ = 0.0f;
-    float padding_h_ = 0.0f;
-    float padding_v_ = 0.0f;
+    float padding_l_ = 0.0f;
+    float padding_t_ = 0.0f;
+    float padding_r_ = 0.0f;
+    float padding_b_ = 0.0f;
 };
 
 class Row : public StackPanel {
