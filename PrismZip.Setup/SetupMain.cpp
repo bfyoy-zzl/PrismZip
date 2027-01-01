@@ -13,6 +13,7 @@
 #include <shlwapi.h>
 #include <objbase.h>
 #include <fdi.h>
+#include <tlhelp32.h>
 
 #include <algorithm>
 #include <atomic>
@@ -610,6 +611,94 @@ namespace
         return static_cast<long>(NewPos.QuadPart);
     }
 
+    void CloseRunningInstancesInDir(const std::wstring& InstallDir)
+    {
+        std::wstring DirPrefix = TrimSlashes(InstallDir);
+        if (DirPrefix.empty()) return;
+        DirPrefix += L"\\";
+
+        HANDLE Snap = ::CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (Snap == INVALID_HANDLE_VALUE) return;
+
+        PROCESSENTRY32W Pe{ sizeof(Pe) };
+        if (::Process32FirstW(Snap, &Pe))
+        {
+            do
+            {
+                if (_wcsicmp(Pe.szExeFile, L"PrismZip.exe") != 0 &&
+                    _wcsicmp(Pe.szExeFile, L"NanaZip.Universal.Windows.exe") != 0)
+                {
+                    continue;
+                }
+                HANDLE Proc = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, Pe.th32ProcessID);
+                if (!Proc) continue;
+                wchar_t PathBuf[MAX_PATH * 4]{};
+                DWORD Len = static_cast<DWORD>(std::size(PathBuf));
+                if (::QueryFullProcessImageNameW(Proc, 0, PathBuf, &Len) && Len > DirPrefix.size())
+                {
+                    if (_wcsnicmp(PathBuf, DirPrefix.c_str(), DirPrefix.size()) == 0)
+                    {
+                        ::TerminateProcess(Proc, 0);
+                        ::WaitForSingleObject(Proc, 2000);
+                    }
+                }
+                ::CloseHandle(Proc);
+            } while (::Process32NextW(Snap, &Pe));
+        }
+        ::CloseHandle(Snap);
+    }
+
+    void CleanupStaleOldFiles(const std::wstring& InstallDir)
+    {
+        std::error_code Ec;
+        if (!fs::exists(fs::path(InstallDir), Ec)) return;
+        for (const auto& Entry : fs::directory_iterator(fs::path(InstallDir), Ec))
+        {
+            if (!Entry.is_regular_file(Ec)) continue;
+            const std::wstring Name = Entry.path().filename().wstring();
+            if (Name.find(L".old") != std::wstring::npos)
+            {
+                fs::remove(Entry.path(), Ec);
+            }
+        }
+    }
+
+    HANDLE OpenTargetFileForOverwrite(const fs::path& Target)
+    {
+        auto TryOpen = [&]() -> HANDLE
+        {
+            return ::CreateFileW(
+                Target.c_str(),
+                GENERIC_WRITE,
+                FILE_SHARE_READ,
+                nullptr,
+                CREATE_ALWAYS,
+                FILE_ATTRIBUTE_NORMAL,
+                nullptr);
+        };
+
+        HANDLE File = TryOpen();
+        if (File != INVALID_HANDLE_VALUE)
+        {
+            return File;
+        }
+
+        // If the file is locked by Explorer (e.g. K7Base.dll / NanaZip.ShellExtension.dll),
+        // Windows allows renaming a mapped DLL in-place so the new version can be written cleanly.
+        const std::wstring BaseOld = Target.wstring() + L".old";
+        std::wstring BackupPath = BaseOld;
+        if (!::MoveFileExW(Target.c_str(), BackupPath.c_str(), MOVEFILE_REPLACE_EXISTING))
+        {
+            BackupPath = BaseOld + L"." + std::to_wstring(::GetTickCount64());
+            if (!::MoveFileExW(Target.c_str(), BackupPath.c_str(), MOVEFILE_REPLACE_EXISTING))
+            {
+                return INVALID_HANDLE_VALUE;
+            }
+        }
+        ::MoveFileExW(BackupPath.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
+        return TryOpen();
+    }
+
     FNFDINOTIFY(FdiNotify)
     {
         auto* Ctx = static_cast<CabExtractContext*>(pfdin->pv);
@@ -632,14 +721,7 @@ namespace
             std::error_code Ec;
             fs::create_directories(Target.parent_path(), Ec);
 
-            HANDLE File = ::CreateFileW(
-                Target.c_str(),
-                GENERIC_WRITE,
-                FILE_SHARE_READ,
-                nullptr,
-                CREATE_ALWAYS,
-                FILE_ATTRIBUTE_NORMAL,
-                nullptr);
+            HANDLE File = OpenTargetFileForOverwrite(Target);
             if (File == INVALID_HANDLE_VALUE)
             {
                 Ctx->LastError = std::wstring(lgx::Loc(L"Cannot write file: ", L"无法写入文件：")) + Rel;
@@ -766,6 +848,8 @@ namespace
 
         const std::wstring Dir = TrimSlashes(Opt.InstallDir);
         Report(0.05f, std::wstring(lgx::Loc(L"Preparing installation directory...", L"正在准备安装目录...")));
+        CloseRunningInstancesInDir(Dir);
+        CleanupStaleOldFiles(Dir);
 
         uint64_t TotalBytes = 0;
         const bool Extracted = ExtractEmbeddedPayload(
@@ -1165,6 +1249,7 @@ namespace
 
         std::wstring FinalInstallDir;
         bool InstalledOk = false;
+        lg::Button* LaunchBtnPtr = nullptr;
 
         if (!IsUninstall)
         {
@@ -1173,6 +1258,7 @@ namespace
             auto& LaunchBtn = DoneActions.Add<lg::Button>(
                 lgx::Loc(L"Launch PrismZip", L"立即启动 PrismZip"),
                 lg::GlassSize::Medium);
+            LaunchBtnPtr = &LaunchBtn;
             LaunchBtn.Grow(1)
                 .Selected(true, kAccentBlue)
                 .Icon(lg::Icon::Play, false)
@@ -1358,6 +1444,10 @@ namespace
                                 {
                                     DefaultAppsBtn->Visible(SetAssoc);
                                 }
+                                if (LaunchBtnPtr)
+                                {
+                                    LaunchBtnPtr->Visible(true);
+                                }
                             }
                             else
                             {
@@ -1367,6 +1457,10 @@ namespace
                                 if (DefaultAppsBtn)
                                 {
                                     DefaultAppsBtn->Visible(false);
+                                }
+                                if (LaunchBtnPtr)
+                                {
+                                    LaunchBtnPtr->Visible(false);
                                 }
                             }
                         });
