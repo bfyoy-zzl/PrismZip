@@ -56,9 +56,48 @@ if ($Uninstall) {
     if (Test-Path "HKCU:\Software\RegisteredApplications") {
         Remove-ItemProperty -Path "HKCU:\Software\RegisteredApplications" -Name "PrismZip" -ErrorAction SilentlyContinue
     }
-    Write-Host "已卸载 PrismZip 文件关联。"
+    if (Test-Path "HKCU:\Software\Classes\Applications\PrismZip.exe") {
+        Remove-Item "HKCU:\Software\Classes\Applications\PrismZip.exe" -Recurse -Force
+    }
+    foreach ($ctxPath in @(
+        "HKCU:\Software\Classes\*\shell\PrismZip",
+        "HKCU:\Software\Classes\Directory\shell\PrismZip",
+        "HKCU:\Software\Classes\CLSID\{D8C5A2E1-7B4F-4E93-9A12-5C3F8B6D2E41}"
+    )) {
+        if (Test-Path -LiteralPath $ctxPath) { Remove-Item -LiteralPath $ctxPath -Recurse -Force }
+    }
+    Write-Host "已卸载 PrismZip 文件关联与右键菜单。"
 } else {
-    Write-Host "正在为当前用户注册 PrismZip 文件关联与专属液态玻璃图标..."
+    Write-Host "正在为当前用户注册 PrismZip 文件关联、专属液态玻璃图标与右键菜单..."
+    $clsid = "{D8C5A2E1-7B4F-4E93-9A12-5C3F8B6D2E41}"
+    $shellDll = Join-Path $Root "NanaZip.ShellExtension.dll"
+    if (Test-Path $shellDll) {
+        $clsidKey = "HKCU:\Software\Classes\CLSID\$clsid"
+        New-Item -Path "$clsidKey\InprocServer32" -Force | Out-Null
+        Set-ItemProperty -Path $clsidKey -Name "(default)" -Value "PrismZip Shell Extension"
+        Set-ItemProperty -Path "$clsidKey\InprocServer32" -Name "(default)" -Value $shellDll
+        Set-ItemProperty -Path "$clsidKey\InprocServer32" -Name "ThreadingModel" -Value "Apartment"
+        $icoPath = Join-Path $Root "Assets\PrismZip.ico"
+        $iconVal = if (Test-Path $icoPath) { $icoPath } else { "$ExePath,0" }
+        foreach ($verbPath in @("HKCU:\Software\Classes\*\shell\PrismZip", "HKCU:\Software\Classes\Directory\shell\PrismZip")) {
+            New-Item -LiteralPath $verbPath -Force | Out-Null
+            Set-ItemProperty -LiteralPath $verbPath -Name "MUIVerb" -Value "PrismZip"
+            Set-ItemProperty -LiteralPath $verbPath -Name "Icon" -Value $iconVal
+            Set-ItemProperty -LiteralPath $verbPath -Name "ExplorerCommandHandler" -Value $clsid
+        }
+        New-Item -Path "HKCU:\Software\PrismZip\Options" -Force | Out-Null
+        Set-ItemProperty -Path "HKCU:\Software\PrismZip\Options" -Name "ContextMenuEnabled" -Value 1 -Type DWord
+    }
+
+    $appKey = "HKCU:\Software\Classes\Applications\PrismZip.exe"
+    New-Item -Path "$appKey\DefaultIcon" -Force | Out-Null
+    New-Item -Path "$appKey\shell\open\command" -Force | Out-Null
+    New-Item -Path "$appKey\SupportedTypes" -Force | Out-Null
+    Set-ItemProperty -Path $appKey -Name "FriendlyAppName" -Value "PrismZip"
+    $appIcon = Join-Path $Root "Assets\PrismZip.ico"
+    Set-ItemProperty -Path "$appKey\DefaultIcon" -Name "(default)" -Value $(if (Test-Path $appIcon) { $appIcon } else { "$ExePath,0" })
+    Set-ItemProperty -Path "$appKey\shell\open\command" -Name "(default)" -Value "`"$ExePath`" `"%1`""
+
     $capKey = "HKCU:\Software\PrismZip\Capabilities"
     $capAssocKey = Join-Path $capKey "FileAssociations"
     New-Item -Path $capAssocKey -Force | Out-Null

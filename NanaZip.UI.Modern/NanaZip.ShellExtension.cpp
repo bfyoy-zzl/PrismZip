@@ -165,9 +165,98 @@ namespace
         s = MyFormatNew(s, GetQuotedReducedString(name));
     }
 
+    static bool IsChineseLanguage()
+    {
+        HKEY Key = nullptr;
+        if (ERROR_SUCCESS == ::RegOpenKeyExW(
+            HKEY_CURRENT_USER, L"Software\\PrismZip", 0, KEY_READ, &Key))
+        {
+            wchar_t Buf[64]{};
+            DWORD Bytes = sizeof(Buf);
+            DWORD Type = 0;
+            if (ERROR_SUCCESS == ::RegQueryValueExW(
+                Key, L"Lang", nullptr, &Type, reinterpret_cast<LPBYTE>(Buf), &Bytes) &&
+                Type == REG_SZ && Buf[0] != L'\0' && Buf[0] != L'-')
+            {
+                ::RegCloseKey(Key);
+                return (Buf[0] == L'z' || Buf[0] == L'Z') &&
+                       (Buf[1] == L'h' || Buf[1] == L'H');
+            }
+            ::RegCloseKey(Key);
+        }
+        return PRIMARYLANGID(::GetUserDefaultUILanguage()) == LANG_CHINESE;
+    }
+
+    static bool IsContextMenuMasterEnabled()
+    {
+        HKEY Key = nullptr;
+        DWORD Val = 1;
+        DWORD Size = sizeof(Val);
+        DWORD Type = 0;
+        if (ERROR_SUCCESS == ::RegOpenKeyExW(
+            HKEY_CURRENT_USER, L"Software\\PrismZip\\Options", 0, KEY_READ, &Key))
+        {
+            if (ERROR_SUCCESS != ::RegQueryValueExW(
+                Key, L"ContextMenuEnabled", nullptr, &Type, reinterpret_cast<LPBYTE>(&Val), &Size) ||
+                Type != REG_DWORD)
+            {
+                Val = 1;
+            }
+            ::RegCloseKey(Key);
+        }
+        return Val != 0;
+    }
+
+    static UString GetLocalizedContextString(UINT ResId)
+    {
+        if (IsChineseLanguage())
+        {
+            switch (ResId)
+            {
+            case IDS_CONTEXT_OPEN:
+                return L"打开压缩包";
+            case IDS_CONTEXT_TEST:
+                return L"测试压缩包";
+            case IDS_CONTEXT_EXTRACT:
+                return L"提取文件...";
+            case IDS_CONTEXT_EXTRACT_HERE:
+                return L"提取到当前位置";
+            case IDS_CONTEXT_EXTRACT_HERE_SMART:
+                return L"提取到当前位置(智能)";
+            case IDS_CONTEXT_EXTRACT_TO:
+                return L"提取到 {0}";
+            case IDS_CONTEXT_COMPRESS:
+                return L"添加到压缩包...";
+            case IDS_CONTEXT_COMPRESS_TO:
+                return L"添加到 {0}";
+            case IDS_CONTEXT_COMPRESS_EMAIL:
+                return L"压缩并邮寄...";
+            case IDS_CONTEXT_COMPRESS_TO_EMAIL:
+                return L"压缩 {0} 并邮寄";
+            default:
+                break;
+            }
+        }
+        UString TranslatedString;
+        LangString(ResId, TranslatedString);
+        return TranslatedString;
+    }
+
     static UString GetNanaZipPath()
     {
         return fs2us(NWindows::NDLL::GetModuleDirPrefix()) + L"PrismZip.exe";
+    }
+
+    static std::wstring GetPrismZipIconLocation()
+    {
+        const UString Dir = fs2us(NWindows::NDLL::GetModuleDirPrefix());
+        std::wstring IcoPath = std::wstring(Dir.Ptr(), Dir.Len()) + L"Assets\\PrismZip.ico";
+        if (::GetFileAttributesW(IcoPath.c_str()) != INVALID_FILE_ATTRIBUTES)
+        {
+            return IcoPath + L",0";
+        }
+        UString ExePath = ::GetNanaZipPath();
+        return std::wstring(ExePath.Ptr(), ExePath.Len()) + L",0";
     }
 }
 
@@ -570,6 +659,94 @@ namespace NanaZip::ShellExtension
     };
 
 
+    struct ExplorerCommandSubMenu : public winrt::implements<
+        ExplorerCommandSubMenu,
+        IExplorerCommand,
+        IEnumExplorerCommand>
+    {
+    private:
+        std::wstring m_Title;
+        SubCommandList m_SubCommands;
+        SubCommandListIterator m_Current;
+
+    public:
+        ExplorerCommandSubMenu(std::wstring Title, SubCommandList SubCommands) :
+            m_Title(std::move(Title)),
+            m_SubCommands(std::move(SubCommands)),
+            m_Current(m_SubCommands.cbegin())
+        {
+        }
+
+        HRESULT STDMETHODCALLTYPE GetTitle(_In_opt_ IShellItemArray*, _Outptr_ LPWSTR* ppszName)
+        {
+            return ::SHStrDupW(m_Title.c_str(), ppszName);
+        }
+        HRESULT STDMETHODCALLTYPE GetIcon(_In_opt_ IShellItemArray*, _Outptr_ LPWSTR* ppszIcon)
+        {
+            *ppszIcon = nullptr;
+            return E_NOTIMPL;
+        }
+        HRESULT STDMETHODCALLTYPE GetToolTip(_In_opt_ IShellItemArray*, _Outptr_ LPWSTR* ppszInfotip)
+        {
+            *ppszInfotip = nullptr;
+            return E_NOTIMPL;
+        }
+        HRESULT STDMETHODCALLTYPE GetCanonicalName(_Out_ GUID* pguidCommandName)
+        {
+            *pguidCommandName = GUID_NULL;
+            return E_NOTIMPL;
+        }
+        HRESULT STDMETHODCALLTYPE GetState(_In_opt_ IShellItemArray*, _In_ BOOL, _Out_ EXPCMDSTATE* pCmdState)
+        {
+            *pCmdState = m_SubCommands.empty() ? ECS_HIDDEN : ECS_ENABLED;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE Invoke(_In_opt_ IShellItemArray*, _In_opt_ IBindCtx*)
+        {
+            return E_NOTIMPL;
+        }
+        HRESULT STDMETHODCALLTYPE GetFlags(_Out_ EXPCMDFLAGS* pFlags)
+        {
+            *pFlags = ECF_HASSUBCOMMANDS;
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE EnumSubCommands(_Outptr_ IEnumExplorerCommand** ppEnum)
+        {
+            if (m_SubCommands.empty())
+            {
+                *ppEnum = nullptr;
+                return E_NOTIMPL;
+            }
+            m_Current = m_SubCommands.cbegin();
+            return this->QueryInterface(IID_PPV_ARGS(ppEnum));
+        }
+
+        HRESULT STDMETHODCALLTYPE Next(_In_ ULONG celt, _Out_ IExplorerCommand** pUICommand, _Out_opt_ ULONG* pceltFetched)
+        {
+            ULONG Fetched = 0;
+            for (ULONG i = 0; i < celt && m_Current != m_SubCommands.cend(); ++i)
+            {
+                m_Current->copy_to(&pUICommand[i]);
+                ++Fetched;
+                ++m_Current;
+            }
+            if (pceltFetched) *pceltFetched = Fetched;
+            return (Fetched == celt) ? S_OK : S_FALSE;
+        }
+        HRESULT STDMETHODCALLTYPE Skip(_In_ ULONG) { return E_NOTIMPL; }
+        HRESULT STDMETHODCALLTYPE Reset()
+        {
+            m_Current = m_SubCommands.cbegin();
+            return S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE Clone(_Outptr_ IEnumExplorerCommand** ppenum)
+        {
+            *ppenum = nullptr;
+            return E_NOTIMPL;
+        }
+    };
+
+
     struct ExplorerCommandRoot : public winrt::implements<
         ExplorerCommandRoot,
         IExplorerCommand,
@@ -588,6 +765,17 @@ namespace NanaZip::ShellExtension
             _In_opt_ IShellItemArray* psiItemArray)
         {
             if (m_Initialized)
+            {
+                return;
+            }
+
+            if (!IsContextMenuMasterEnabled())
+            {
+                m_Initialized = true;
+                return;
+            }
+
+            if (!psiItemArray)
             {
                 return;
             }
@@ -720,8 +908,7 @@ namespace NanaZip::ShellExtension
                     !(FileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
                     DoNeedExtract(FilePaths[0].c_str()))
                 {
-                    UString TranslatedString;
-                    LangString(IDS_CONTEXT_OPEN, TranslatedString);
+                    UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_OPEN);
                     this->m_SubCommands.push_back(
                         winrt::make<ExplorerCommandBase>(
                             std::wstring(
@@ -735,8 +922,7 @@ namespace NanaZip::ShellExtension
             {
                 if (ContextMenuFlags & NContextMenuFlags::kTest)
                 {
-                    UString TranslatedString;
-                    LangString(IDS_CONTEXT_TEST, TranslatedString);
+                    UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_TEST);
                     this->m_SubCommands.push_back(
                         winrt::make<ExplorerCommandBase>(
                             std::wstring(
@@ -747,8 +933,7 @@ namespace NanaZip::ShellExtension
 
                 if (ContextMenuFlags & NContextMenuFlags::kExtract)
                 {
-                    UString TranslatedString;
-                    LangString(IDS_CONTEXT_EXTRACT, TranslatedString);
+                    UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_EXTRACT);
                     this->m_SubCommands.push_back(
                         winrt::make<ExplorerCommandBase>(
                             std::wstring(
@@ -761,8 +946,7 @@ namespace NanaZip::ShellExtension
 
                 if (ContextMenuFlags & NContextMenuFlags::kExtractHere)
                 {
-                    UString TranslatedString;
-                    LangString(IDS_CONTEXT_EXTRACT_HERE, TranslatedString);
+                    UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_EXTRACT_HERE);
                     this->m_SubCommands.push_back(
                         winrt::make<ExplorerCommandBase>(
                             std::wstring(
@@ -775,8 +959,7 @@ namespace NanaZip::ShellExtension
 
                 if (ContextMenuFlags & NContextMenuFlags::kExtractHereSmart)
                 {
-                    UString TranslatedString;
-                    LangString(IDS_CONTEXT_EXTRACT_HERE_SMART, TranslatedString);
+                    UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_EXTRACT_HERE_SMART);
                     this->m_SubCommands.push_back(
                         winrt::make<ExplorerCommandBase>(
                             std::wstring(
@@ -789,8 +972,7 @@ namespace NanaZip::ShellExtension
 
                 if (ContextMenuFlags & NContextMenuFlags::kExtractTo)
                 {
-                    UString TranslatedString;
-                    LangString(IDS_CONTEXT_EXTRACT_TO, TranslatedString);
+                    UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_EXTRACT_TO);
                     MyFormatNew_ReducedName(TranslatedString, SpecFolder.c_str());
                     this->m_SubCommands.push_back(
                         winrt::make<ExplorerCommandBase>(
@@ -805,8 +987,7 @@ namespace NanaZip::ShellExtension
 
             if (ContextMenuFlags & NContextMenuFlags::kCompress)
             {
-                UString TranslatedString;
-                LangString(IDS_CONTEXT_COMPRESS, TranslatedString);
+                UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_COMPRESS);
                 this->m_SubCommands.push_back(
                     winrt::make<ExplorerCommandBase>(
                         std::wstring(
@@ -817,8 +998,7 @@ namespace NanaZip::ShellExtension
 
             if (ContextMenuFlags & NContextMenuFlags::kCompressTo7z)
             {
-                UString TranslatedString;
-                LangString(IDS_CONTEXT_COMPRESS_TO, TranslatedString);
+                UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_COMPRESS_TO);
                 MyFormatNew_ReducedName(TranslatedString, ArchiveName7z.c_str());
                 this->m_SubCommands.push_back(
                     winrt::make<ExplorerCommandBase>(
@@ -830,8 +1010,7 @@ namespace NanaZip::ShellExtension
 
             if (ContextMenuFlags & NContextMenuFlags::kCompressToZip)
             {
-                UString TranslatedString;
-                LangString(IDS_CONTEXT_COMPRESS_TO, TranslatedString);
+                UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_COMPRESS_TO);
                 MyFormatNew_ReducedName(TranslatedString, ArchiveNameZip.c_str());
                 this->m_SubCommands.push_back(
                     winrt::make<ExplorerCommandBase>(
@@ -843,8 +1022,7 @@ namespace NanaZip::ShellExtension
 
             if (ContextMenuFlags & NContextMenuFlags::kCompressEmail)
             {
-                UString TranslatedString;
-                LangString(IDS_CONTEXT_COMPRESS_EMAIL, TranslatedString);
+                UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_COMPRESS_EMAIL);
                 this->m_SubCommands.push_back(
                     winrt::make<ExplorerCommandBase>(
                         std::wstring(
@@ -855,8 +1033,7 @@ namespace NanaZip::ShellExtension
 
             if (ContextMenuFlags & NContextMenuFlags::kCompressTo7zEmail)
             {
-                UString TranslatedString;
-                LangString(IDS_CONTEXT_COMPRESS_TO_EMAIL, TranslatedString);
+                UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_COMPRESS_TO_EMAIL);
                 MyFormatNew_ReducedName(TranslatedString, ArchiveName7z.c_str());
                 this->m_SubCommands.push_back(
                     winrt::make<ExplorerCommandBase>(
@@ -868,8 +1045,7 @@ namespace NanaZip::ShellExtension
 
             if (ContextMenuFlags & NContextMenuFlags::kCompressToZipEmail)
             {
-                UString TranslatedString;
-                LangString(IDS_CONTEXT_COMPRESS_TO_EMAIL, TranslatedString);
+                UString TranslatedString = GetLocalizedContextString(IDS_CONTEXT_COMPRESS_TO_EMAIL);
                 MyFormatNew_ReducedName(TranslatedString, ArchiveNameZip.c_str());
                 this->m_SubCommands.push_back(
                     winrt::make<ExplorerCommandBase>(
@@ -887,30 +1063,17 @@ namespace NanaZip::ShellExtension
                         winrt::make<ExplorerCommandBase>());
                 }
 
-                this->m_SubCommands.push_back(
-                    winrt::make<ExplorerCommandBase>(
-                        L"CRC-32",
-                        CommandID::HashCRC32));
+                SubCommandList HashItems;
+                HashItems.push_back(winrt::make<ExplorerCommandBase>(L"CRC-32", CommandID::HashCRC32));
+                HashItems.push_back(winrt::make<ExplorerCommandBase>(L"CRC-64", CommandID::HashCRC64));
+                HashItems.push_back(winrt::make<ExplorerCommandBase>(L"SHA-1", CommandID::HashSHA1));
+                HashItems.push_back(winrt::make<ExplorerCommandBase>(L"SHA-256", CommandID::HashSHA256));
+                HashItems.push_back(winrt::make<ExplorerCommandBase>(L"*", CommandID::HashAll));
 
                 this->m_SubCommands.push_back(
-                    winrt::make<ExplorerCommandBase>(
-                        L"CRC-64",
-                        CommandID::HashCRC64));
-
-                this->m_SubCommands.push_back(
-                    winrt::make<ExplorerCommandBase>(
-                        L"SHA-1",
-                        CommandID::HashSHA1));
-
-                this->m_SubCommands.push_back(
-                    winrt::make<ExplorerCommandBase>(
-                        L"SHA-256",
-                        CommandID::HashSHA256));
-
-                this->m_SubCommands.push_back(
-                    winrt::make<ExplorerCommandBase>(
-                        L"*",
-                        CommandID::HashAll));
+                    winrt::make<ExplorerCommandSubMenu>(
+                        IsChineseLanguage() ? L"计算校验值 (HASH)" : L"CRC SHA (HASH)",
+                        std::move(HashItems)));
             }
         }
 
@@ -932,7 +1095,7 @@ namespace NanaZip::ShellExtension
         {
             this->Initialize(psiItemArray);
 
-            if (this->m_SubCommands.empty())
+            if (this->m_Initialized && this->m_SubCommands.empty())
             {
                 *ppszName = nullptr;
                 return E_NOTIMPL;
@@ -945,10 +1108,11 @@ namespace NanaZip::ShellExtension
             _In_opt_ IShellItemArray* psiItemArray,
             _Outptr_ LPWSTR* ppszIcon)
         {
-            UNREFERENCED_PARAMETER(psiItemArray);
-            UString Path = ::GetNanaZipPath();
-            std::wstring Icon = std::wstring(Path.Ptr(), Path.Len());
-            Icon += L",-1";
+            if (psiItemArray)
+            {
+                this->Initialize(psiItemArray);
+            }
+            const std::wstring Icon = ::GetPrismZipIconLocation();
             return ::SHStrDupW(Icon.c_str(), ppszIcon);
         }
 
@@ -973,8 +1137,17 @@ namespace NanaZip::ShellExtension
             _In_ BOOL fOkToBeSlow,
             _Out_ EXPCMDSTATE* pCmdState)
         {
-            UNREFERENCED_PARAMETER(psiItemArray);
             UNREFERENCED_PARAMETER(fOkToBeSlow);
+            if (psiItemArray)
+            {
+                this->Initialize(psiItemArray);
+            }
+            if (!IsContextMenuMasterEnabled() ||
+                (this->m_Initialized && this->m_SubCommands.empty()))
+            {
+                *pCmdState = ECS_HIDDEN;
+                return S_OK;
+            }
             *pCmdState = ECS_ENABLED;
             return S_OK;
         }
@@ -1063,7 +1236,7 @@ namespace NanaZip::ShellExtension
 #pragma endregion
     };
 
-    struct DECLSPEC_UUID("77EFEFF7-7FA2-479D-8390-B1E940488DC1")
+    struct DECLSPEC_UUID("D8C5A2E1-7B4F-4E93-9A12-5C3F8B6D2E41")
         ClassFactory : public winrt::implements<
         ClassFactory, IClassFactory>
     {

@@ -41,6 +41,7 @@ namespace
     constexpr wchar_t kCapabilitiesRegKey[] = L"Software\\PrismZip\\Capabilities";
     constexpr wchar_t kRegisteredAppsRegKey[] = L"Software\\RegisteredApplications";
     constexpr wchar_t kPrismZipRegRoot[] = L"Software\\PrismZip";
+    constexpr wchar_t kShellExtClsid[] = L"{D8C5A2E1-7B4F-4E93-9A12-5C3F8B6D2E41}";
 
     const lg::Color kAccentBlue = lg::Color::Hex(0x1B85F5);
     const lg::Color kDangerRed = lg::Color::Hex(0xE04646);
@@ -297,14 +298,75 @@ namespace
         return Ok;
     }
 
+    void RegisterContextMenu(const std::wstring& InstallDir)
+    {
+        const std::wstring DllPath = InstallDir + L"\\NanaZip.ShellExtension.dll";
+        if (::GetFileAttributesW(DllPath.c_str()) == INVALID_FILE_ATTRIBUTES)
+        {
+            return;
+        }
+        const std::wstring ClsidKey = std::wstring(L"Software\\Classes\\CLSID\\") + kShellExtClsid;
+        WriteRegSz(HKEY_CURRENT_USER, ClsidKey, nullptr, L"PrismZip Shell Extension");
+        WriteRegSz(HKEY_CURRENT_USER, ClsidKey + L"\\InprocServer32", nullptr, DllPath);
+        WriteRegSz(HKEY_CURRENT_USER, ClsidKey + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+
+        const std::wstring IcoPath = InstallDir + L"\\Assets\\PrismZip.ico";
+        const std::wstring IconVal =
+            (::GetFileAttributesW(IcoPath.c_str()) != INVALID_FILE_ATTRIBUTES) ? IcoPath : (InstallDir + L"\\PrismZip.exe,0");
+        for (const wchar_t* VerbKey : {
+            L"Software\\Classes\\*\\shell\\PrismZip",
+            L"Software\\Classes\\Directory\\shell\\PrismZip" })
+        {
+            WriteRegSz(HKEY_CURRENT_USER, VerbKey, L"MUIVerb", L"PrismZip");
+            WriteRegSz(HKEY_CURRENT_USER, VerbKey, L"Icon", IconVal);
+            WriteRegSz(HKEY_CURRENT_USER, VerbKey, L"ExplorerCommandHandler", kShellExtClsid);
+        }
+        WriteRegDword(HKEY_CURRENT_USER, L"Software\\PrismZip\\Options", L"ContextMenuEnabled", 1);
+        ::SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    }
+
+    void UnregisterContextMenu()
+    {
+        WriteRegDword(HKEY_CURRENT_USER, L"Software\\PrismZip\\Options", L"ContextMenuEnabled", 0);
+        ::RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\PrismZip");
+        ::RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\PrismZip");
+        ::RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(L"Software\\Classes\\CLSID\\") + kShellExtClsid).c_str());
+        ::SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    }
+
+    bool HasLockedUserChoiceConflict()
+    {
+        for (const auto& Entry : kSupportedExts)
+        {
+            const std::wstring ProgId = std::wstring(L"PrismZip") + Entry.Ext;
+            const std::wstring ChoiceKey =
+                std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\") +
+                Entry.Ext + L"\\UserChoice";
+            const std::wstring Current = ReadRegSz(HKEY_CURRENT_USER, ChoiceKey, L"ProgId");
+            if (!Current.empty() && _wcsicmp(Current.c_str(), ProgId.c_str()) != 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void RegisterFileAssociations(const std::wstring& InstallDir, bool SetAsDefault)
     {
         const std::wstring ExePath = InstallDir + L"\\PrismZip.exe";
+        const std::wstring AppIconPath = InstallDir + L"\\Assets\\PrismZip.ico";
         const std::wstring IconDir = InstallDir + L"\\Assets\\FileIcons\\";
         const std::wstring FallbackArchiveIcon = IconDir + L"archive.ico";
         const bool HasFallbackArchive =
             (::GetFileAttributesW(FallbackArchiveIcon.c_str()) != INVALID_FILE_ATTRIBUTES);
         const std::wstring OpenCmd = L"\"" + ExePath + L"\" \"%1\"";
+
+        // Register Applications\PrismZip.exe so Windows Default Apps & Open With always list PrismZip cleanly
+        const std::wstring AppKey = L"Software\\Classes\\Applications\\PrismZip.exe";
+        WriteRegSz(HKEY_CURRENT_USER, AppKey, L"FriendlyAppName", kAppName);
+        WriteRegSz(HKEY_CURRENT_USER, AppKey + L"\\DefaultIcon", nullptr,
+            (::GetFileAttributesW(AppIconPath.c_str()) != INVALID_FILE_ATTRIBUTES) ? AppIconPath : (ExePath + L",0"));
+        WriteRegSz(HKEY_CURRENT_USER, AppKey + L"\\shell\\open\\command", nullptr, OpenCmd);
 
         WriteRegSz(HKEY_CURRENT_USER, kCapabilitiesRegKey, L"ApplicationName", kAppName);
         WriteRegSz(HKEY_CURRENT_USER, kCapabilitiesRegKey, L"ApplicationDescription",
@@ -327,6 +389,7 @@ namespace
             WriteRegSz(HKEY_CURRENT_USER, ClassKey + L"\\shell\\open\\command", nullptr, OpenCmd);
             WriteRegSz(HKEY_CURRENT_USER, std::wstring(kCapabilitiesRegKey) + L"\\FileAssociations",
                 Entry.Ext, ProgId);
+            WriteRegSz(HKEY_CURRENT_USER, AppKey + L"\\SupportedTypes", Entry.Ext, L"");
 
             const std::wstring ExtKey = std::wstring(L"Software\\Classes\\") + Entry.Ext;
             if (SetAsDefault)
@@ -363,6 +426,7 @@ namespace
             DeleteRegValueQuiet(HKEY_CURRENT_USER, ExtKey + L"\\OpenWithProgids", ProgId.c_str());
         }
 
+        ::RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\PrismZip.exe");
         ::RegDeleteTreeW(HKEY_CURRENT_USER, kCapabilitiesRegKey);
         DeleteRegValueQuiet(HKEY_CURRENT_USER, kRegisteredAppsRegKey, kAppName);
         ::SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
@@ -688,6 +752,7 @@ namespace
     {
         std::wstring InstallDir;
         bool CreateDesktopShortcut = true;
+        bool AddContextMenu = true;
         bool SetAsDefaultArchiver = true;
     };
 
@@ -744,7 +809,15 @@ namespace
             }
         }
 
-        Report(0.97f, std::wstring(lgx::Loc(
+        if (Opt.AddContextMenu)
+        {
+            Report(0.95f, std::wstring(lgx::Loc(
+                L"Registering Explorer context menu...",
+                L"正在注册资源管理器右键菜单...")));
+            RegisterContextMenu(Dir);
+        }
+
+        Report(0.98f, std::wstring(lgx::Loc(
             Opt.SetAsDefaultArchiver ? L"Registering default file associations..." : L"Registering application capabilities...",
             Opt.SetAsDefaultArchiver ? L"正在注册默认压缩格式与专属图标..." : L"正在注册应用信息...")));
         RegisterFileAssociations(Dir, Opt.SetAsDefaultArchiver);
@@ -760,7 +833,8 @@ namespace
         const std::function<void(float, std::wstring)>& Report,
         std::wstring& OutSelfCleanupCmd)
     {
-        Report(0.15f, std::wstring(lgx::Loc(L"Removing file associations...", L"正在移除系统文件关联...")));
+        Report(0.15f, std::wstring(lgx::Loc(L"Removing context menu & file associations...", L"正在移除右键菜单与文件关联...")));
+        UnregisterContextMenu();
         UnregisterFileAssociations();
 
         Report(0.35f, std::wstring(lgx::Loc(L"Removing shortcuts...", L"正在清理快捷方式...")));
@@ -883,6 +957,7 @@ namespace
         bool Uninstall = false;
         bool Silent = false;
         bool NoDesktop = false;
+        bool NoContextMenu = false;
         bool NoAssoc = false;
         std::wstring CustomDir;
     };
@@ -910,6 +985,10 @@ namespace
             else if (A == L"--no-desktop")
             {
                 Args.NoDesktop = true;
+            }
+            else if (A == L"--no-context-menu")
+            {
+                Args.NoContextMenu = true;
             }
             else if (A == L"--no-assoc")
             {
@@ -943,7 +1022,7 @@ namespace
         Spec.title = std::wstring(IsUninstall
             ? lgx::Loc(L"Uninstall PrismZip", L"卸载 PrismZip")
             : lgx::Loc(L"PrismZip Setup", L"PrismZip 安装程序"));
-        Spec.size = { 500.0f, IsUninstall ? 430.0f : 500.0f };
+        Spec.size = { 512.0f, IsUninstall ? 430.0f : 560.0f };
         Spec.titleBar = false;
         Spec.resizable = false;
         Spec.cornerRadius = 20.0f;
@@ -1175,12 +1254,20 @@ namespace
                 L"在桌面创建 PrismZip 快捷方式"))
                 .AccentColor(kAccentBlue);
 
+            auto& CtxMenuCb = ConfigCard.Add<lg::Checkbox>(
+                lgx::Loc(L"Add Explorer right-click menu", L"添加资源管理器右键菜单"),
+                !Cli.NoContextMenu);
+            CtxMenuCb.Description(lgx::Loc(
+                L"Quick extract, compress & HASH menu (customizable in Settings)",
+                L"右键快捷解压、压缩与校验（可在软件设置中自定义显示项目）"))
+                .AccentColor(kAccentBlue);
+
             auto& AssocCb = ConfigCard.Add<lg::Checkbox>(
                 lgx::Loc(L"Set as default archive software", L"设置为默认压缩软件"),
                 !Cli.NoAssoc);
             AssocCb.Description(lgx::Loc(
-                L"Associate .zip, .7z, .rar, .tar, .zst and 16 archive formats with custom icons",
-                L"关联 .zip / .7z / .rar / .tar / .zst 等 16 种压缩格式并启用专属玻璃图标"))
+                L"Register 16 archive formats & icons (opens Win11 Default Apps if needed)",
+                L"注册 16 种格式与专属图标（Win11 已锁定格式将自动跳转系统设置确认）"))
                 .AccentColor(kAccentBlue);
 
             ReadyPage.Add<lg::Spacer>();
@@ -1212,6 +1299,7 @@ namespace
                     InstallOptions Opt;
                     Opt.InstallDir = TargetDir;
                     Opt.CreateDesktopShortcut = DesktopCb.Checked();
+                    Opt.AddContextMenu = CtxMenuCb.Checked();
                     Opt.SetAsDefaultArchiver = AssocCb.Checked();
 
                     Busy.store(true);
@@ -1247,9 +1335,25 @@ namespace
                             {
                                 DoneIcon.Glyph(lg::Icon::Check);
                                 DoneTitle.Text(lgx::Loc(L"Installation Complete", L"安装完成"));
-                                DoneDesc.Text(
-                                    std::wstring(lgx::Loc(L"PrismZip has been installed to:\n", L"PrismZip 已成功安装到：\n")) +
-                                    Dir);
+                                const bool NeedWin11Confirm = SetAssoc && HasLockedUserChoiceConflict();
+                                if (NeedWin11Confirm)
+                                {
+                                    DoneDesc.Text(
+                                        std::wstring(lgx::Loc(
+                                            L"PrismZip has been installed to:\n",
+                                            L"PrismZip 已安装到：\n")) +
+                                        Dir +
+                                        std::wstring(lgx::Loc(
+                                            L"\n\nWindows 11 protects existing file defaults (such as .zip / .7z). Windows Settings has been opened so you can confirm PrismZip in one click.",
+                                            L"\n\n由于 Windows 11 系统默认应用保护，已关联到其他软件的格式（如 .zip / .7z）已为您自动打开系统“默认应用”设置页，点击 PrismZip 确认即可生效。")));
+                                    OpenWindowsDefaultApps();
+                                }
+                                else
+                                {
+                                    DoneDesc.Text(
+                                        std::wstring(lgx::Loc(L"PrismZip has been installed to:\n", L"PrismZip 已成功安装到：\n")) +
+                                        Dir);
+                                }
                                 if (DefaultAppsBtn)
                                 {
                                     DefaultAppsBtn->Visible(SetAssoc);
@@ -1411,6 +1515,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         InstallOptions Opt;
         Opt.InstallDir = !Cli.CustomDir.empty() ? Cli.CustomDir : GetDefaultInstallDir();
         Opt.CreateDesktopShortcut = !Cli.NoDesktop;
+        Opt.AddContextMenu = !Cli.NoContextMenu;
         Opt.SetAsDefaultArchiver = !Cli.NoAssoc;
         std::wstring Err;
         return RunInstallRoutine(Opt, [](float, std::wstring) {}, Err) ? 0 : 1;

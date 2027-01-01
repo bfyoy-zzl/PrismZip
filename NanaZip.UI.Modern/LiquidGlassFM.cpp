@@ -40,6 +40,7 @@
 #include "SevenZip/CPP/7zip/UI/Common/ExtractingFilePath.h"
 #include "SevenZip/CPP/7zip/UI/Common/PropIDUtils.h"
 #include "SevenZip/CPP/7zip/UI/Common/ZipRegistry.h"
+#include "SevenZip/CPP/7zip/UI/Explorer/ContextMenuFlags.h"
 #include "SevenZip/CPP/7zip/UI/FileManager/CopyDialog.h"
 #include "SevenZip/CPP/7zip/UI/FileManager/ExtractCallback.h"
 #include "SevenZip/CPP/7zip/UI/FileManager/FileFolderPluginOpen.h"
@@ -1146,6 +1147,7 @@ namespace
         lg::SettingsCard* SettingsMotionCard = nullptr;
         lg::SettingsCard* SettingsFpsCard = nullptr;
         lg::SettingsCard* SettingsImgCard = nullptr;
+        lg::Drawer* ContextMenuDrawer = nullptr;
         lg::Drawer* VaultDrawer = nullptr;
         lg::Column* VaultListCol = nullptr;
         lg::ContentDialog* PromptDialog = nullptr;
@@ -1215,9 +1217,11 @@ namespace
         void CmdInfo();
         void CmdCalcHash(const std::wstring& Algo);
         void CmdOpenSettings();
+        void CmdOpenContextMenuSettings();
         void CmdOpenVault();
         void RebuildVaultDrawerList();
         void BuildSettingsDrawer();
+        void BuildContextMenuDrawer();
         void BuildVaultDrawer();
         void BuildPromptDialogs();
     };
@@ -4091,6 +4095,139 @@ namespace
 
         Col.Add<lg::Divider>();
 
+        // Explorer Context Menu (register COM ExplorerCommandHandler + customize 13 menu items)
+        auto IsShellExtRegistered = []() -> bool
+        {
+            HKEY Key = nullptr;
+            if (ERROR_SUCCESS == ::RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                L"Software\\Classes\\*\\shell\\PrismZip",
+                0, KEY_READ, &Key))
+            {
+                ::RegCloseKey(Key);
+                DWORD Enabled = 1;
+                DWORD Size = sizeof(Enabled);
+                HKEY OptKey = nullptr;
+                if (ERROR_SUCCESS == ::RegOpenKeyExW(
+                    HKEY_CURRENT_USER, L"Software\\PrismZip\\Options", 0, KEY_READ, &OptKey))
+                {
+                    DWORD Type = 0;
+                    if (ERROR_SUCCESS != ::RegQueryValueExW(
+                        OptKey, L"ContextMenuEnabled", nullptr, &Type,
+                        reinterpret_cast<LPBYTE>(&Enabled), &Size) || Type != REG_DWORD)
+                    {
+                        Enabled = 1;
+                    }
+                    ::RegCloseKey(OptKey);
+                }
+                return Enabled != 0;
+            }
+            return false;
+        };
+
+        auto SetShellExtEnabled = [](bool Enable) -> bool
+        {
+            constexpr wchar_t kClsid[] = L"{D8C5A2E1-7B4F-4E93-9A12-5C3F8B6D2E41}";
+            auto WriteSz = [](HKEY Root, const std::wstring& SubKey, LPCWSTR Name, const std::wstring& Val)
+            {
+                HKEY Key = nullptr;
+                if (ERROR_SUCCESS == ::RegCreateKeyExW(
+                    Root, SubKey.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+                    KEY_WRITE, nullptr, &Key, nullptr))
+                {
+                    ::RegSetValueExW(
+                        Key, Name, 0, REG_SZ,
+                        reinterpret_cast<const BYTE*>(Val.c_str()),
+                        static_cast<DWORD>((Val.size() + 1) * sizeof(wchar_t)));
+                    ::RegCloseKey(Key);
+                }
+            };
+            auto WriteDword = [](HKEY Root, const std::wstring& SubKey, LPCWSTR Name, DWORD Val)
+            {
+                HKEY Key = nullptr;
+                if (ERROR_SUCCESS == ::RegCreateKeyExW(
+                    Root, SubKey.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE,
+                    KEY_WRITE, nullptr, &Key, nullptr))
+                {
+                    ::RegSetValueExW(Key, Name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&Val), sizeof(Val));
+                    ::RegCloseKey(Key);
+                }
+            };
+
+            if (Enable)
+            {
+                wchar_t ExeBuf[MAX_PATH * 4]{};
+                const DWORD Len = ::GetModuleFileNameW(nullptr, ExeBuf, static_cast<DWORD>(std::size(ExeBuf)));
+                if (Len == 0) return false;
+                std::wstring Dir(ExeBuf, Len);
+                const size_t Slash = Dir.find_last_of(L"\\/");
+                if (Slash != std::wstring::npos) Dir.resize(Slash);
+                const std::wstring DllPath = Dir + L"\\NanaZip.ShellExtension.dll";
+                if (::GetFileAttributesW(DllPath.c_str()) == INVALID_FILE_ATTRIBUTES)
+                {
+                    return false;
+                }
+
+                const std::wstring ClsidKey = std::wstring(L"Software\\Classes\\CLSID\\") + kClsid;
+                WriteSz(HKEY_CURRENT_USER, ClsidKey, nullptr, L"PrismZip Shell Extension");
+                WriteSz(HKEY_CURRENT_USER, ClsidKey + L"\\InprocServer32", nullptr, DllPath);
+                WriteSz(HKEY_CURRENT_USER, ClsidKey + L"\\InprocServer32", L"ThreadingModel", L"Apartment");
+
+                const std::wstring IcoPath = Dir + L"\\Assets\\PrismZip.ico";
+                const std::wstring IconVal =
+                    (::GetFileAttributesW(IcoPath.c_str()) != INVALID_FILE_ATTRIBUTES) ? IcoPath : (Dir + L"\\PrismZip.exe,0");
+                for (const wchar_t* VerbKey : {
+                    L"Software\\Classes\\*\\shell\\PrismZip",
+                    L"Software\\Classes\\Directory\\shell\\PrismZip" })
+                {
+                    WriteSz(HKEY_CURRENT_USER, VerbKey, L"MUIVerb", L"PrismZip");
+                    WriteSz(HKEY_CURRENT_USER, VerbKey, L"Icon", IconVal);
+                    WriteSz(HKEY_CURRENT_USER, VerbKey, L"ExplorerCommandHandler", kClsid);
+                }
+                WriteDword(HKEY_CURRENT_USER, L"Software\\PrismZip\\Options", L"ContextMenuEnabled", 1);
+            }
+            else
+            {
+                WriteDword(HKEY_CURRENT_USER, L"Software\\PrismZip\\Options", L"ContextMenuEnabled", 0);
+                ::RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\PrismZip");
+                ::RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\PrismZip");
+                ::RegDeleteTreeW(HKEY_CURRENT_USER, (std::wstring(L"Software\\Classes\\CLSID\\") + kClsid).c_str());
+            }
+
+            ::SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+            return true;
+        };
+
+        auto& CtxMenuCard = Col.Add<lg::SettingsCard>(
+            lgx::Loc(L"Explorer Context Menu", L"资源管理器右键菜单"),
+            lg::Icon::LayoutGrid);
+        CtxMenuCard.Description(lgx::Loc(
+            L"Show PrismZip cascading menu in File Explorer right-click menu",
+            L"在资源管理器右键菜单中启用 PrismZip 菜单并自定义显示项目"));
+        CtxMenuCard.Actions().Add<lg::Button>(
+            lgx::Loc(L"Items", L"菜单项"),
+            lg::GlassSize::Small)
+            .OnClick([this]() { CmdOpenContextMenuSettings(); });
+        CtxMenuCard.Actions().Add<lg::Switch>(IsShellExtRegistered())
+            .SizeClass(lg::SwitchSize::Small)
+            .OnToggle([this, SetShellExtEnabled](bool On)
+            {
+                const bool Ok = SetShellExtEnabled(On);
+                if (!Ok)
+                {
+                    Toast->Error(
+                        lgx::Loc(L"Context Menu", L"右键菜单"),
+                        lgx::Loc(L"NanaZip.ShellExtension.dll not found.", L"未找到 NanaZip.ShellExtension.dll。"));
+                }
+                else
+                {
+                    Toast->Info(
+                        lgx::Loc(L"Context Menu", L"右键菜单"),
+                        On ? lgx::Loc(L"Enabled in File Explorer", L"已启用资源管理器右键菜单")
+                           : lgx::Loc(L"Disabled", L"已关闭资源管理器右键菜单"));
+                }
+            });
+
         // System file associations
         auto& AssocCard = Col.Add<lg::SettingsCard>(
             lgx::Loc(L"System File Associations", L"系统文件关联"),
@@ -4208,6 +4345,143 @@ namespace
                         SW_SHOWNORMAL);
                 }
             });
+    }
+
+    void LiquidGlassFileManager::BuildContextMenuDrawer()
+    {
+        if (ContextMenuDrawer)
+        {
+            return;
+        }
+        ContextMenuDrawer = &Host->Add<lg::Drawer>();
+        ContextMenuDrawer->Title(lgx::Loc(L"Context Menu Items", L"右键菜单项设置"))
+            .Side(lg::DrawerSide::Right)
+            .Width(420.0f)
+            .DismissOnOutside(true);
+
+        auto& Col = ContextMenuDrawer->Content();
+        Col.Spacing(10.0f);
+
+        Col.Add<lg::Label>(
+            lgx::Loc(L"Select items to display in the Explorer context menu:", L"选择在右键菜单中显示的项目："),
+            lg::TextRole::Body)
+            .Tone(lg::LabelTone::Secondary);
+
+        struct CtxItemDef
+        {
+            UInt32 Flag;
+            const wchar_t* En;
+            const wchar_t* Zh;
+        };
+        static constexpr CtxItemDef kItems[] = {
+            { NContextMenuFlags::kOpen,               L"Open archive",                    L"打开压缩包" },
+            { NContextMenuFlags::kTest,               L"Test archive",                    L"测试压缩包" },
+            { NContextMenuFlags::kExtract,            L"Extract files...",                L"提取文件..." },
+            { NContextMenuFlags::kExtractHere,        L"Extract Here",                    L"提取到当前位置" },
+            { NContextMenuFlags::kExtractHereSmart,   L"Extract Here (Smart)",            L"提取到当前位置(智能)" },
+            { NContextMenuFlags::kExtractTo,          L"Extract to <Folder>",             L"提取到 <文件夹>" },
+            { NContextMenuFlags::kCompress,           L"Add to archive...",               L"添加到压缩包..." },
+            { NContextMenuFlags::kCompressTo7z,       L"Add to <Archive>.7z",             L"添加到 <档案>.7z" },
+            { NContextMenuFlags::kCompressToZip,      L"Add to <Archive>.zip",            L"添加到 <档案>.zip" },
+            { NContextMenuFlags::kCompressEmail,      L"Compress and email...",           L"压缩并邮寄..." },
+            { NContextMenuFlags::kCompressTo7zEmail,  L"Compress <Archive>.7z and email", L"压缩 <档案>.7z 并邮寄" },
+            { NContextMenuFlags::kCompressToZipEmail, L"Compress <Archive>.zip and email",L"压缩 <档案>.zip 并邮寄" },
+            { NContextMenuFlags::kCRC,                L"HASH (CRC / SHA)",                L"HASH" }
+        };
+
+        auto LoadFlags = []() -> UInt32
+        {
+            CContextMenuInfo Info;
+            Info.Load();
+            return Info.Flags;
+        };
+        auto SaveFlags = [](UInt32 Flags)
+        {
+            CContextMenuInfo Info;
+            Info.Load();
+            Info.Flags = Flags;
+            Info.Flags_Def = true;
+            Info.Save();
+        };
+
+        auto FlagsState = std::make_shared<UInt32>(LoadFlags());
+        auto Checkboxes = std::make_shared<std::vector<std::pair<UInt32, lg::Checkbox*>>>();
+
+        auto& ListCard = Col.Add<lg::Card>();
+        ListCard.Radius(18.0f).Padding(14.0f).Spacing(8.0f);
+
+        for (const auto& Item : kItems)
+        {
+            const bool Checked = ((*FlagsState) & Item.Flag) != 0;
+            auto& Cb = ListCard.Add<lg::Checkbox>(lgx::Loc(Item.En, Item.Zh), Checked);
+            Cb.SizeClass(lg::CheckboxSize::Small)
+              .OnChange([FlagsState, SaveFlags, Flag = Item.Flag](bool On)
+              {
+                  if (On)
+                  {
+                      *FlagsState |= Flag;
+                  }
+                  else
+                  {
+                      *FlagsState &= ~Flag;
+                  }
+                  SaveFlags(*FlagsState);
+              });
+            Checkboxes->emplace_back(Item.Flag, &Cb);
+        }
+
+        auto& Actions = ContextMenuDrawer->Actions();
+        Actions.Spacing(8.0f);
+        Actions.Add<lg::Button>(lgx::Loc(L"Select All", L"全选"), lg::GlassSize::Small)
+            .OnClick([FlagsState, Checkboxes, SaveFlags]()
+            {
+                UInt32 All = 0;
+                for (const auto& Pair : *Checkboxes)
+                {
+                    All |= Pair.first;
+                    Pair.second->Checked(true);
+                }
+                *FlagsState = All;
+                SaveFlags(All);
+            });
+        Actions.Add<lg::Button>(lgx::Loc(L"Essential", L"常用精简"), lg::GlassSize::Small)
+            .OnClick([FlagsState, Checkboxes, SaveFlags]()
+            {
+                const UInt32 Essential =
+                    NContextMenuFlags::kOpen |
+                    NContextMenuFlags::kExtract |
+                    NContextMenuFlags::kExtractHereSmart |
+                    NContextMenuFlags::kExtractTo |
+                    NContextMenuFlags::kCompress |
+                    NContextMenuFlags::kCompressTo7z |
+                    NContextMenuFlags::kCompressToZip |
+                    NContextMenuFlags::kCRC;
+                *FlagsState = Essential;
+                for (const auto& Pair : *Checkboxes)
+                {
+                    Pair.second->Checked((Essential & Pair.first) != 0);
+                }
+                SaveFlags(Essential);
+            });
+        Actions.Add<lg::Spacer>();
+        Actions.Add<lg::Button>(lgx::Loc(L"Close", L"关闭"), lg::GlassSize::Small)
+            .OnClick([this]() { ContextMenuDrawer->Close(); });
+    }
+
+    void LiquidGlassFileManager::CmdOpenContextMenuSettings()
+    {
+        if (!ContextMenuDrawer)
+        {
+            BuildContextMenuDrawer();
+        }
+        if (ContextMenuDrawer)
+        {
+            if (SettingsDrawer)
+            {
+                SettingsDrawer->Close();
+            }
+            ContextMenuDrawer->Open();
+        }
     }
 
     void LiquidGlassFileManager::BuildVaultDrawer()
