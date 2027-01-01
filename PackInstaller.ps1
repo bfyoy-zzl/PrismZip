@@ -1,7 +1,7 @@
 ﻿param(
     [string]$Configuration = "Release",
     [string]$Platform = "x64",
-    [string]$Version = "1.0",
+    [string]$Version = "1.0.0",
     [switch]$SkipBuild
 )
 

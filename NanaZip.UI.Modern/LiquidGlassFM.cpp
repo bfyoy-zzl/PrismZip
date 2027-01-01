@@ -4489,7 +4489,18 @@ namespace
             .Wrap(true);
 
         AboutUpdateStatusLabel = &Card.Add<lg::Label>(L"", lg::TextRole::Caption);
-        AboutUpdateStatusLabel->Tone(lg::LabelTone::Accent).Wrap(true).Visible(false);
+        AboutUpdateStatusLabel->Tone(lg::LabelTone::Secondary)
+            .Wrap(false)
+            .MinSize({ 0.0f, 18.0f })
+            .MaxSize({ 0.0f, 18.0f });
+
+        AboutDialog->OnClosed([this](bool)
+        {
+            if (AboutUpdateStatusLabel)
+            {
+                AboutUpdateStatusLabel->Text(L"");
+            }
+        });
 
         auto& Footer = Col.Add<lg::Row>();
         Footer.Spacing(10.0f);
@@ -4524,6 +4535,10 @@ namespace
     void LiquidGlassFileManager::CmdOpenAbout()
     {
         BuildAboutDialog();
+        if (AboutUpdateStatusLabel)
+        {
+            AboutUpdateStatusLabel->Text(L"");
+        }
         SyncUpdateButtonsUI();
         if (AboutDialog)
         {
@@ -4611,12 +4626,6 @@ namespace
         if (AboutOkBtn)
         {
             AboutOkBtn->Selected(!HasAvailableUpdate, Accent);
-        }
-        if (AboutUpdateStatusLabel && HasAvailableUpdate)
-        {
-            AboutUpdateStatusLabel->Tone(lg::LabelTone::Accent)
-                .Text(AvailSummary)
-                .Visible(true);
         }
     }
 
@@ -4899,7 +4908,20 @@ namespace
                     PendingUpdatePlan = Plan;
                     HasAvailableUpdate = true;
                     SyncUpdateButtonsUI();
-                    if (!FromAbout)
+                    if (FromAbout && AboutUpdateStatusLabel)
+                    {
+                        std::wstring AvailSummary =
+                            std::wstring(lgx::Loc(L"Update available: v", L"发现新版本 v")) +
+                            Plan.LatestVersion;
+                        if (Plan.IsIncremental && !Plan.DeltaFiles.empty())
+                        {
+                            AvailSummary += std::wstring(lgx::Loc(L" (delta ", L"（增量仅需 ")) +
+                                lgx::FormatBytes(Plan.DeltaDownloadBytes, true) +
+                                std::wstring(lgx::Loc(L")", L"）"));
+                        }
+                        AboutUpdateStatusLabel->Tone(lg::LabelTone::Accent).Text(AvailSummary);
+                    }
+                    else if (!FromAbout)
                     {
                         ShowUpdateDialog(Plan);
                     }
@@ -4914,9 +4936,7 @@ namespace
                         std::wstring(lgx::Loc(L" is up to date.", L" 已是最新。"));
                     if (FromAbout && AboutUpdateStatusLabel)
                     {
-                        AboutUpdateStatusLabel->Tone(lg::LabelTone::Success)
-                            .Text(Msg)
-                            .Visible(true);
+                        AboutUpdateStatusLabel->Tone(lg::LabelTone::Success).Text(Msg);
                     }
                     else if (!SilentAuto && Toast)
                     {
@@ -4928,9 +4948,7 @@ namespace
                     SyncUpdateButtonsUI();
                     if (FromAbout && AboutUpdateStatusLabel)
                     {
-                        AboutUpdateStatusLabel->Tone(lg::LabelTone::Danger)
-                            .Text(Plan.ErrorMessage)
-                            .Visible(true);
+                        AboutUpdateStatusLabel->Tone(lg::LabelTone::Danger).Text(Plan.ErrorMessage);
                     }
                     else if (!SilentAuto && Toast)
                     {
