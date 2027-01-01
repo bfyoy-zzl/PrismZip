@@ -41,12 +41,13 @@
     <Link>
       <LargeAddressAware>true</LargeAddressAware>
       <MinimumRequiredVersion>10.0</MinimumRequiredVersion>
-      <AdditionalDependencies>Shlwapi.lib;runtimeobject.lib;comctl32.lib;htmlhelp.lib;comdlg32.lib;Mpr.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>Shlwapi.lib;runtimeobject.lib;comctl32.lib;htmlhelp.lib;comdlg32.lib;Mpr.lib;winhttp.lib;bcrypt.lib;cabinet.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <DelayLoadDLLs>mpr.dll;%(DelayLoadDLLs)</DelayLoadDLLs>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="LiquidGlassFM.cpp" />
+    <ClCompile Include="PrismZipUpdater.cpp" />
     <ClCompile Include="SevenZip\CPP\7zip\Archive\Common\ItemNameUtils.cpp" />
     <ClCompile Include="SevenZip\CPP\Common\DynLimBuf.cpp" />
     <ClCompile Include="SevenZip\C\Alloc.c" />
