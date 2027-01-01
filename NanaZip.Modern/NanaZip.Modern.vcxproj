@@ -1,0 +1,59 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{1AB11057-1F48-44D2-A913-C945BFC1AA93}</ProjectGuid>
+    <RootNamespace>NanaZip.Modern</RootNamespace>
+    <MileProjectType>DynamicLibrary</MileProjectType>
+    <MileProjectManifestFile>NanaZip.Modern.manifest</MileProjectManifestFile>
+    <WindowsTargetPlatformMinVersion>10.0.19041.0</WindowsTargetPlatformMinVersion>
+    <MileProjectUseProjectProperties>true</MileProjectUseProjectProperties>
+    <MileProjectCompanyName>PrismZip Contributors</MileProjectCompanyName>
+    <MileProjectFileDescription>PrismZip Modern Experience (LiquidGlass)</MileProjectFileDescription>
+    <MileProjectInternalName>NanaZip.Modern</MileProjectInternalName>
+    <MileProjectLegalCopyright>© PrismZip Contributors / M2-Team. All rights reserved.</MileProjectLegalCopyright>
+    <MileProjectOriginalFilename>NanaZip.Modern.dll</MileProjectOriginalFilename>
+    <MileProjectProductName>PrismZip</MileProjectProductName>
+    <K7BaseDisableRedirector>true</K7BaseDisableRedirector>
+  </PropertyGroup>
+  <Import Project="..\NanaZip.Project\NanaZip.Project.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Platform.x64.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Platform.ARM64.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Cpp.Default.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Cpp.props" />
+  <Import Project="..\NanaZip.Project\NanaZip.Project.Runtime.props" />
+  <Import Project="..\K7Base\K7Base.props" />
+  <Import Project="..\NanaZip.LiquidGlass\NanaZip.LiquidGlass.props" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <TreatWarningAsError>false</TreatWarningAsError>
+      <AdditionalOptions>%(AdditionalOptions) /utf-8 /permissive-</AdditionalOptions>
+    </ClCompile>
+    <Link>
+      <ModuleDefinitionFile>NanaZip.Modern.def</ModuleDefinitionFile>
+      <LargeAddressAware>true</LargeAddressAware>
+      <MinimumRequiredVersion>10.0</MinimumRequiredVersion>
+      <AdditionalDependencies>comctl32.lib;advapi32.lib;shlwapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <None Include="NanaZip.Modern.def" />
+    <None Include="NanaZip.Modern.props" />
+    <None Include="NanaZip.Modern.Wrapper.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <Manifest Include="NanaZip.Modern.manifest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="NanaZip.Modern.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="NanaZip.Modern.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Mile.Windows.UniCrt">
+      <Version>1.2.410</Version>
+    </PackageReference>
+  </ItemGroup>
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Cpp.targets" />
+</Project>

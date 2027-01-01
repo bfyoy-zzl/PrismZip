@@ -1,0 +1,162 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup Label="Globals">
+    <ProjectGuid>{7A4F2C61-8B3E-4D19-A6E5-92C4F108D3B7}</ProjectGuid>
+    <RootNamespace>NanaZip.LiquidGlass</RootNamespace>
+    <MileProjectType>StaticLibrary</MileProjectType>
+    <WindowsTargetPlatformMinVersion>10.0.19041.0</WindowsTargetPlatformMinVersion>
+  </PropertyGroup>
+  <Import Project="..\NanaZip.Project\NanaZip.Project.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Platform.x64.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Platform.ARM64.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Cpp.Default.props" />
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Cpp.props" />
+  <Import Project="..\NanaZip.Project\NanaZip.Project.Runtime.props" />
+  <PropertyGroup>
+    <LiquidGlassRoot>$(MSBuildThisFileDirectory)..\LiquidGlassUI-main\</LiquidGlassRoot>
+    <LiquidGlassGeneratedShaderDir>$(IntDir)generated\shaders\</LiquidGlassGeneratedShaderDir>
+    <LiquidGlassFxcPath Condition="Exists('$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\fxc.exe')">$(WindowsSdkDir)bin\$(TargetPlatformVersion)\x64\fxc.exe</LiquidGlassFxcPath>
+    <LiquidGlassFxcPath Condition="'$(LiquidGlassFxcPath)' == ''">fxc.exe</LiquidGlassFxcPath>
+    <LiquidGlassD2dHlslDir>$(WindowsSdkDir)Include\$(TargetPlatformVersion)\um</LiquidGlassD2dHlslDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level3</WarningLevel>
+      <TreatWarningAsError>false</TreatWarningAsError>
+      <AdditionalOptions>%(AdditionalOptions) /utf-8 /permissive-</AdditionalOptions>
+      <AdditionalIncludeDirectories>$(LiquidGlassRoot)include;$(LiquidGlassRoot)src;$(LiquidGlassGeneratedShaderDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>NOMINMAX;WIN32_LEAN_AND_MEAN;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <None Include="NanaZip.LiquidGlass.props" />
+    <ClInclude Include="NanaZipLiquidGlass.h" />
+    <ClCompile Include="NanaZipLiquidGlass.cpp" />
+  </ItemGroup>
+  <!-- Runtime layer -->
+  <ItemGroup>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\animate.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\control.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\layout.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\painter.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\text.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\theme.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\tree.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\window.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\app_window.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\hotkey.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\scroll_viewer.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\dialogs.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\clipboard.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\text_box.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\popup_menu.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\uia.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\runtime\shader_effect.cpp"><ObjectFileName>$(IntDir)rt\%(Filename).obj</ObjectFileName></ClCompile>
+  </ItemGroup>
+  <!-- Engine layer -->
+  <ItemGroup>
+    <ClCompile Include="$(LiquidGlassRoot)src\engine\glass_effect.cpp"><ObjectFileName>$(IntDir)eng\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\engine\gather_effect.cpp"><ObjectFileName>$(IntDir)eng\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\engine\wave_effect.cpp"><ObjectFileName>$(IntDir)eng\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\engine\wave_model.cpp"><ObjectFileName>$(IntDir)eng\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\engine\glass_sweep.cpp"><ObjectFileName>$(IntDir)eng\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\engine\shadow.cpp"><ObjectFileName>$(IntDir)eng\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\engine\glass_host.cpp"><ObjectFileName>$(IntDir)eng\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\engine\icons.cpp"><ObjectFileName>$(IntDir)eng\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\engine\typography.cpp"><ObjectFileName>$(IntDir)eng\%(Filename).obj</ObjectFileName></ClCompile>
+  </ItemGroup>
+  <!-- Controls layer -->
+  <ItemGroup>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\button.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\split_button.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\button_group.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\card.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\carousel.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\badge.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\switch.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\checkbox.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\slider.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\range_slider.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\rating.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\tabs.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\popup.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\select.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\dropdown_menu.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\popover.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\menu.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\navigation_view.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\action_button.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\dialog.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\toast.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\info_bar.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\accordion.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\input.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\search.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\auto_suggest_box.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\slide_to_confirm.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\date_reel.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\calendar.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\date_picker.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\time_picker.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\radio_group.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\progress.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\tooltip.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\textarea.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\segmented.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\breadcrumb.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\pagination.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\stepper.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\steps.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\gauge.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\timeline.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\chart.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\kbd.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\flyout.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\drop_zone.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\avatar.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\chip.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\color_picker.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\teaching_tip.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\label.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\icon_view.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\divider.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\scroll.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\list.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\tree.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\splitter.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\status_bar.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\toolbar.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\window_frame.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\doc_tabs.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\icon_image.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\overlay.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\context_menu.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\file_dialog.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\combo_box.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\number_box.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\token_box.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\data_grid.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\content_dialog.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\busy_overlay.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\drawer.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\form_field.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\form.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\settings_card.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\empty_state.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\image_view.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\tab_control.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+    <ClCompile Include="$(LiquidGlassRoot)src\controls\radio_button.cpp"><ObjectFileName>$(IntDir)ctrl\%(Filename).obj</ObjectFileName></ClCompile>
+  </ItemGroup>
+  <Import Sdk="Mile.Project.Configurations" Project="Mile.Project.Cpp.targets" />
+  <Target Name="CompileLiquidGlassShaders" BeforeTargets="ClCompile">
+    <MakeDir Directories="$(LiquidGlassGeneratedShaderDir);$(IntDir)rt;$(IntDir)eng;$(IntDir)ctrl" />
+    <Exec Condition="!Exists('$(LiquidGlassGeneratedShaderDir)lg_glass_ps.h')"
+      Command="&quot;$(LiquidGlassFxcPath)&quot; /nologo /T ps_4_0 /E main /O3 /D D2D_FULL_SHADER /D D2D_ENTRY=main /I &quot;$(LiquidGlassD2dHlslDir)&quot; /I &quot;$(LiquidGlassRoot)src\engine\shaders&quot; /Vn g_lg_glass_ps /Fh &quot;$(LiquidGlassGeneratedShaderDir)lg_glass_ps.h&quot; &quot;$(LiquidGlassRoot)src\engine\shaders\lg_glass.hlsl&quot;" />
+    <Exec Condition="!Exists('$(LiquidGlassGeneratedShaderDir)lg_gather_ps.h')"
+      Command="&quot;$(LiquidGlassFxcPath)&quot; /nologo /T ps_4_0 /E main /O3 /D D2D_FULL_SHADER /D D2D_ENTRY=main /I &quot;$(LiquidGlassD2dHlslDir)&quot; /Vn g_lg_gather_ps /Fh &quot;$(LiquidGlassGeneratedShaderDir)lg_gather_ps.h&quot; &quot;$(LiquidGlassRoot)src\engine\shaders\lg_gather.hlsl&quot;" />
+    <Exec Condition="!Exists('$(LiquidGlassGeneratedShaderDir)lg_wave_ps.h')"
+      Command="&quot;$(LiquidGlassFxcPath)&quot; /nologo /T ps_4_0 /E main /O3 /D D2D_FULL_SHADER /D D2D_ENTRY=main /I &quot;$(LiquidGlassD2dHlslDir)&quot; /Vn g_lg_wave_ps /Fh &quot;$(LiquidGlassGeneratedShaderDir)lg_wave_ps.h&quot; &quot;$(LiquidGlassRoot)src\engine\shaders\lg_wave.hlsl&quot;" />
+    <Exec Condition="!Exists('$(LiquidGlassGeneratedShaderDir)lg_backdrop_ps.h')"
+      Command="&quot;$(LiquidGlassFxcPath)&quot; /nologo /T ps_4_0 /E main /O3 /Vn g_lg_backdrop_ps /Fh &quot;$(LiquidGlassGeneratedShaderDir)lg_backdrop_ps.h&quot; &quot;$(LiquidGlassRoot)src\runtime\shaders\lg_backdrop.hlsl&quot;" />
+  </Target>
+</Project>

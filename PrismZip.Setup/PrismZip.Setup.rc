@@ -1,0 +1,7 @@
+#include "resource.h"
+
+IDI_APP_ICON        ICON    "..\\Assets\\PrismZip.ico"
+IDR_APP_ICON_ICO    RCDATA  "..\\Assets\\PrismZip.ico"
+IDR_FONT_REGULAR    RCDATA  "..\\NanaZip.LiquidGlass\\Fonts\\Geist-Regular.ttf"
+IDR_FONT_MEDIUM     RCDATA  "..\\NanaZip.LiquidGlass\\Fonts\\Geist-Medium.ttf"
+IDR_FONT_SEMIBOLD   RCDATA  "..\\NanaZip.LiquidGlass\\Fonts\\Geist-SemiBold.ttf"

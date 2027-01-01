@@ -1,0 +1,35 @@
+#include "SettingsPageRes.h"
+#include "../../GuiCommon.rc"
+
+#define xc 240
+// **************** NanaZip Modification Start ****************
+// #define yc 250
+#define yc 330
+// **************** NanaZip Modification End ****************
+
+IDD_SETTINGS  MY_PAGE
+#include "SettingsPage2.rc"
+
+
+#ifdef UNDER_CE
+
+#undef m
+#undef xc
+
+#define m 4
+#define xc (SMALL_PAGE_SIZE_X + 8)
+
+IDD_SETTINGS_2  MY_PAGE
+#include "SettingsPage2.rc"
+
+#endif
+
+// **************** NanaZip Modification Start ****************
+// The compact template keeps the same controls in two columns. OptionsDialog
+// picks it only when every localized label fits into the half width.
+#undef yc
+#define yc 212
+
+IDD_SETTINGS_COMPACT  MY_PAGE
+#include "SettingsPageCompact2.rc"
+// **************** NanaZip Modification End ****************

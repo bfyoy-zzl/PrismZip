@@ -1,0 +1,23 @@
+#include "resource3.h"
+
+STRINGTABLE
+BEGIN
+  IDS_PROGRESS_REMOVE     "Removing"
+
+  IDS_PROGRESS_ADD        "Adding"
+  IDS_PROGRESS_UPDATE     "Updating"
+  IDS_PROGRESS_ANALYZE    "Analyzing"
+  IDS_PROGRESS_REPLICATE  "Replicating"
+  IDS_PROGRESS_REPACK     "Repacking"
+
+  IDS_PROGRESS_DELETE     "Deleting"
+  IDS_PROGRESS_HEADER     "Header creating"
+
+  // **************** NanaZip Modification Start ****************
+  IDS_OVERWRITE_TITLE          "Archive already exists"
+  IDS_OVERWRITE_MESSAGE        "The archive already exists. Create a new one, or add these files to the existing archive?"
+  IDS_OVERWRITE_BTN_OVERWRITE  "&Overwrite"
+  IDS_OVERWRITE_BTN_ADD       "&Add to the existing archive"
+  IDS_OVERWRITE_ENCRYPTED_HINT "Note: this archive is encrypted. Choose 'Add to the existing archive' to supply its password."
+  // **************** NanaZip Modification End ****************
+END
