@@ -1430,9 +1430,8 @@ namespace
                                             L"PrismZip 已安装到：\n")) +
                                         Dir +
                                         std::wstring(lgx::Loc(
-                                            L"\n\nWindows 11 protects existing file defaults (such as .zip / .7z). Windows Settings has been opened so you can confirm PrismZip in one click.",
-                                            L"\n\n由于 Windows 11 系统默认应用保护，已关联到其他软件的格式（如 .zip / .7z）已为您自动打开系统“默认应用”设置页，点击 PrismZip 确认即可生效。")));
-                                    OpenWindowsDefaultApps();
+                                            L"\n\nWindows 11 protects existing file defaults (such as .zip / .7z). Click the button below if you want to confirm PrismZip in Windows Default Apps.",
+                                            L"\n\n由于 Windows 11 系统默认应用保护，已关联到其他软件的格式（如 .zip / .7z）如需接管，可点击下方按钮前往系统“默认应用”确认。")));
                                 }
                                 else
                                 {

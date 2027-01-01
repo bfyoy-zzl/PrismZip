@@ -312,8 +312,9 @@ struct Window::Gpu {
     ComPtr<IDCompositionTarget> dtarget;
     ComPtr<IDCompositionVisual> visual;
     ComPtr<IDCompositionVisual> root;        // 容器：背景层在下，UI 层在上
-    // D2D 硬件逐图元抗锯齿圆角蒙版缓存（消除 DComp RectangleClip 锯齿）
-    ComPtr<ID2D1RoundedRectangleGeometry> ui_mask;
+    // D2D 硬件逐图元抗锯齿圆角外角擦除蒙版缓存（不压 Layer，兼容 CopyFromRenderTarget 聚拢/换页特效，且零离屏 RT 开销）
+    ComPtr<ID2D1PathGeometry> ui_corner_cutout;
+    ComPtr<ID2D1SolidColorBrush> clear_brush;
     float ui_mask_w = 0.0f, ui_mask_h = 0.0f, ui_mask_r = 0.0f;
     ComPtr<ID2D1RoundedRectangleGeometry> back_mask;
     UINT back_mask_w = 0, back_mask_h = 0;
@@ -1067,10 +1068,9 @@ bool Window::RenderFrame() {
     const Color c = options_.clear;
     const bool custom_round = !options_.popup && !options_.parent && !options_.caption &&
                               options_.corner_radius > 10.0f && hwnd_ && !IsZoomed(static_cast<HWND>(hwnd_));
-    bool pushed_ui_mask = false;
     const Size cs = ClientSize();
     const float rr = std::min(options_.corner_radius, std::min(cs.w, cs.h) * 0.5f);
-    // 方案 3：仅当脏区与四个圆角区域相交时才启用 PushLayer 圆角蒙版，中间区域局部刷新零离屏开销
+    // 仅当脏区与四个圆角区域相交时才执行圆角外角透明擦除，中间区域局部刷新零额外开销
     const bool touches_corner = custom_round && cs.w > 1.0f && cs.h > 1.0f && (
         (clip.x < rr + 1.0f && clip.y < rr + 1.0f) ||
         (clip.Right() > cs.w - rr - 1.0f && clip.y < rr + 1.0f) ||
@@ -1078,45 +1078,21 @@ bool Window::RenderFrame() {
         (clip.Right() > cs.w - rr - 1.0f && clip.Bottom() > cs.h - rr - 1.0f));
     const bool touches_edge = custom_round && cs.w > 2.0f && cs.h > 2.0f && (
         clip.x < 3.0f || clip.y < 3.0f || clip.Right() > cs.w - 3.0f || clip.Bottom() > cs.h - 3.0f);
-    if (touches_corner) {
-        ComPtr<ID2D1SolidColorBrush> clear_brush;
-        if (SUCCEEDED(dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), &clear_brush))) {
-            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-            dc->FillRectangle(D2D1::RectF(clip.x, clip.y, clip.Right(), clip.Bottom()), clear_brush.Get());
-            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-        } else {
-            dc->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
-        }
-        if (!gpu_->ui_mask || std::fabs(gpu_->ui_mask_w - cs.w) > 0.01f ||
-            std::fabs(gpu_->ui_mask_h - cs.h) > 0.01f || std::fabs(gpu_->ui_mask_r - rr) > 0.01f) {
-            gpu_->ui_mask.Reset();
-            if (ID2D1Factory3* f = SharedFactory()) {
-                const D2D1_ROUNDED_RECT rrect{D2D1::RectF(0.0f, 0.0f, cs.w, cs.h), rr, rr};
-                if (SUCCEEDED(f->CreateRoundedRectangleGeometry(rrect, &gpu_->ui_mask))) {
-                    gpu_->ui_mask_w = cs.w;
-                    gpu_->ui_mask_h = cs.h;
-                    gpu_->ui_mask_r = rr;
-                }
-            }
-        }
-        if (gpu_->ui_mask) {
-            const D2D1_LAYER_PARAMETERS1 lp = D2D1::LayerParameters1(
-                D2D1::RectF(clip.x, clip.y, clip.Right(), clip.Bottom()),
-                gpu_->ui_mask.Get(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), 1.0f, nullptr,
-                D2D1_LAYER_OPTIONS1_NONE);
-            dc->PushLayer(lp, nullptr);
-            pushed_ui_mask = true;
-        }
+    if (!gpu_->clear_brush) {
+        dc->CreateSolidColorBrush(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f), &gpu_->clear_brush);
     }
-    if (!pushed_ui_mask) {
+    if (gpu_->clear_brush) {
+        gpu_->clear_brush->SetColor(D2D1::ColorF(c.r, c.g, c.b, c.a));
+        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        dc->FillRectangle(D2D1::RectF(clip.x, clip.y, clip.Right(), clip.Bottom()), gpu_->clear_brush.Get());
+        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+    } else {
         dc->Clear(D2D1::ColorF(c.r * c.a, c.g * c.a, c.b * c.a, c.a));
-    } else if (c.a > 0.0f) {
-        painter_->FillRect(clip, c);
     }
     Paint(*painter_, clip);
     if (touches_edge) {
         const bool dark = HostTheme().dark;
-        // 外圈微暗边界 + 内圈玻璃高光边（均在逐图元抗锯齿圆角蒙版内绘制，边缘如丝顺滑）
+        // 外圈微暗边界 + 内圈玻璃高光边
         const Color outer = dark ? Color{0.0f, 0.0f, 0.0f, 0.34f} : Color{0.0f, 0.0f, 0.0f, 0.13f};
         const Color inner = dark ? Color{1.0f, 1.0f, 1.0f, 0.20f} : Color{1.0f, 1.0f, 1.0f, 0.68f};
         painter_->StrokeRoundedRect({0.5f, 0.5f, cs.w - 1.0f, cs.h - 1.0f},
@@ -1124,7 +1100,39 @@ bool Window::RenderFrame() {
         painter_->StrokeRoundedRect({1.5f, 1.5f, cs.w - 3.0f, cs.h - 3.0f},
                                     std::max(0.0f, rr - 1.5f), inner, 1.0f);
     }
-    if (pushed_ui_mask) dc->PopLayer();
+    if (touches_corner && gpu_->clear_brush) {
+        if (!gpu_->ui_corner_cutout || std::fabs(gpu_->ui_mask_w - cs.w) > 0.01f ||
+            std::fabs(gpu_->ui_mask_h - cs.h) > 0.01f || std::fabs(gpu_->ui_mask_r - rr) > 0.01f) {
+            gpu_->ui_corner_cutout.Reset();
+            if (ID2D1Factory3* f = SharedFactory()) {
+                ComPtr<ID2D1RectangleGeometry> outer_rect;
+                ComPtr<ID2D1RoundedRectangleGeometry> inner_round;
+                ComPtr<ID2D1PathGeometry> cutout;
+                ComPtr<ID2D1GeometrySink> sink;
+                const D2D1_ROUNDED_RECT rrect{D2D1::RectF(0.0f, 0.0f, cs.w, cs.h), rr, rr};
+                if (SUCCEEDED(f->CreateRectangleGeometry(D2D1::RectF(-1.0f, -1.0f, cs.w + 1.0f, cs.h + 1.0f), &outer_rect)) &&
+                    SUCCEEDED(f->CreateRoundedRectangleGeometry(rrect, &inner_round)) &&
+                    SUCCEEDED(f->CreatePathGeometry(&cutout)) &&
+                    SUCCEEDED(cutout->Open(&sink)) &&
+                    SUCCEEDED(outer_rect->CombineWithGeometry(inner_round.Get(), D2D1_COMBINE_MODE_EXCLUDE, nullptr, sink.Get())) &&
+                    SUCCEEDED(sink->Close())) {
+                    gpu_->ui_corner_cutout = std::move(cutout);
+                    gpu_->ui_mask_w = cs.w;
+                    gpu_->ui_mask_h = cs.h;
+                    gpu_->ui_mask_r = rr;
+                }
+            }
+        }
+        if (gpu_->ui_corner_cutout) {
+            // 使用 D2D1_PRIMITIVE_BLEND_COPY + 透明画刷逐图元抗锯齿擦除四角外侧区域：O = S*C + D*(1-C) = D*(1-C)
+            gpu_->clear_brush->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.0f));
+            dc->SetTransform(D2D1::Matrix3x2F::Scale(scale_, scale_));
+            dc->SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+            dc->FillGeometry(gpu_->ui_corner_cutout.Get(), gpu_->clear_brush.Get());
+            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        }
+    }
     painter_->PopClip();
     painter_->EndFrame();
     HRESULT hr = dc->EndDraw();
@@ -1311,7 +1319,7 @@ std::intptr_t Window::HandleMessage(uint32_t msg, std::uintptr_t wparam, std::in
         if (wp == SIZE_MINIMIZED) {
             backdrop_last_ = 0;
             if (gpu_) {
-                gpu_->ui_mask.Reset();
+                gpu_->ui_corner_cutout.Reset();
                 gpu_->back_mask.Reset();
                 ReleaseBackdropLayer();
                 ComPtr<IDXGIDevice3> dxgi3;
